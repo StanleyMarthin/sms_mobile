@@ -147,8 +147,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Waiting Validation'), findsOneWidget);
-    expect(find.text('PASS'), findsOneWidget);
+    expect(find.text('Menunggu validasi'), findsOneWidget);
+    expect(find.text('Setujui validasi'), findsOneWidget);
     expect(find.text('REWORK'), findsNothing);
   });
 }

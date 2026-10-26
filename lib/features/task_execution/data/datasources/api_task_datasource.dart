@@ -102,6 +102,8 @@ class ApiTaskDataSource implements RemoteTaskDataSource {
     String? commandId,
     int? expectedVersion,
     String? v2Action,
+    int? plannedStartMinute,
+    int? plannedWorkMinutes,
   }) async {
     _assertRemotePhotoUrl(photoBefore1Path, 'photoBefore1');
     _assertRemotePhotoUrl(photoBefore2Path, 'photoBefore2');
@@ -114,6 +116,8 @@ class ApiTaskDataSource implements RemoteTaskDataSource {
         commandId: commandId,
         expectedVersion: expectedVersion,
         timestampField: action == 'resume' ? 'resumeAt' : 'startedAt',
+        plannedStartMinute: plannedStartMinute,
+        plannedWorkMinutes: plannedWorkMinutes,
       );
       final response = await apiClient.post(
         ApiEndpoints.jobPlanV2Execution(plandailyId),
@@ -409,6 +413,8 @@ class ApiTaskDataSource implements RemoteTaskDataSource {
     required int? expectedVersion,
     required String timestampField,
     String? timestamp,
+    int? plannedStartMinute,
+    int? plannedWorkMinutes,
   }) {
     if (commandId == null || commandId.trim().isEmpty) {
       throw DataFormatException(message: 'commandId wajib untuk Job Plan V2.');
@@ -425,6 +431,8 @@ class ApiTaskDataSource implements RemoteTaskDataSource {
       'expectedVersion': expectedVersion,
       timestampField:
           timestamp ?? TimeParser.formatIsoWithOffset(DateTime.now()),
+      if (plannedStartMinute != null) 'plannedStartMinute': plannedStartMinute,
+      if (plannedWorkMinutes != null) 'plannedWorkMinutes': plannedWorkMinutes,
     };
   }
 }

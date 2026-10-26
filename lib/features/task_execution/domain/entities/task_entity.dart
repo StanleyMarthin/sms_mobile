@@ -338,7 +338,12 @@ class TaskEntity extends Equatable {
 
   /// Returns hours used so far.
   /// Calculated as: targetHoursRevised - remainingHours
-  double get hoursUsed => targetHoursRevised - remainingHours;
+  double get hoursUsed {
+    final plannedUsed = targetHoursRevised - remainingHours;
+    if (plannedUsed > 0) return plannedUsed;
+    if (totalActualHours > 0) return totalActualHours;
+    return plannedUsed.clamp(0.0, double.infinity);
+  }
 
   /// Compares all properties for equality.
   /// This is critical for BLoC state comparisons and UI rebuilds.

@@ -243,7 +243,8 @@ class _JobPlanCard extends StatelessWidget {
         subtitle: Text(
           'Panel: ${plan.panelName}\n'
           'Jobdesc: ${plan.resolvedCountdownName}\n'
-          '${plan.scheduleTimeLabel}\n'
+          'Plan: ${plan.scheduleTimeLabel}\n'
+          'Aktual: ${plan.actualTimeLabel}\n'
           'Status: $status',
         ),
         trailing: const Icon(Icons.chevron_right),

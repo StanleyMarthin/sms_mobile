@@ -52,6 +52,7 @@ void main() {
     expect(item.partName, isNull);
     expect(item.qtyNormal, isNull);
     expect(item.surveyStatus, 'NOT_STARTED');
+    expect(item.isSurveyed, isFalse);
   });
 
   test('catalog item parses alias name_part and code aliases', () {
@@ -115,6 +116,7 @@ void main() {
     });
 
     expect(item.isConfirmed, isTrue);
+    expect(item.isSurveyed, isTrue);
     expect(item.mappings.single.catalogReferenceMediaId, 5);
     expect(item.mappings.single.xPercent, 25.5);
     expect(item.mappings.single.yPercent, 75);

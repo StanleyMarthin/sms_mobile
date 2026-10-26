@@ -141,6 +141,27 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
     return sourceType == 'COUNTDOWN' && coreId.isNotEmpty;
   }
 
+  String _rejectedPlanId(Map<String, dynamic> item) {
+    return '${item['rejectedPlanId'] ?? item['rejected_plan_id'] ?? ''}'.trim();
+  }
+
+  bool _isRejectedDraftItem(Map<String, dynamic> item) {
+    return _rejectedPlanId(item).isNotEmpty;
+  }
+
+  bool _isV2RejectedDraftItem(Map<String, dynamic> item) {
+    final readSource =
+        '${item['rejectedReadSource'] ?? item['readSource'] ?? ''}'
+            .trim()
+            .toUpperCase();
+    final version = _intValue(
+      item['rejectedPlanVersion'] ??
+          item['version'] ??
+          item['rejected_version'],
+    );
+    return readSource.startsWith('V2') || version != null;
+  }
+
   String _draftCommandId(
     String userId,
     Map<String, dynamic> item,
@@ -248,18 +269,37 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
   ) {
     final merged = <String, Map<String, dynamic>>{};
     for (final item in legacyItems) {
-      final plan = item.containsKey('planId')
+      final plan = _isApprovalPlanRow(item)
           ? _normalizePlan(item)
           : Map<String, dynamic>.from(item);
+      if (!_isVisibleInApprovalQueue(plan)) continue;
       final id = '${plan['planId'] ?? plan['id'] ?? ''}'.trim();
       if (id.isNotEmpty) merged[id] = plan;
     }
     for (final item in v2Items) {
       final plan = _normalizePlan(item);
+      if (!_isVisibleInApprovalQueue(plan)) continue;
       final id = '${plan['planId'] ?? plan['id'] ?? ''}'.trim();
       if (id.isNotEmpty) merged[id] = plan;
     }
     return merged.values.toList();
+  }
+
+  bool _isVisibleInApprovalQueue(Map<String, dynamic> plan) {
+    final status = _normalizeApprovalStatus(
+      _firstText([
+        plan['status'],
+        plan['approvalState'],
+        plan['approval_state'],
+      ]),
+    );
+    return const {
+      'PENDING_ADV',
+      'PENDING_KP',
+      'PENDING_MP',
+      'PENDING_PM',
+      'REJECTED',
+    }.contains(status);
   }
 
   List<Map<String, dynamic>> _v2ApprovalUnits(
@@ -434,7 +474,14 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
           'offset': offset,
         },
       );
-      legacyItems = _itemsFromPayload(response.data);
+      legacyItems = await _flattenLegacyApprovalQueue(
+        _itemsFromPayload(response.data),
+        divisionId: divisionId,
+        unitId: unitId,
+        taskDate: taskDate,
+        limit: limit,
+        offset: offset,
+      );
     } catch (error) {
       legacyError = error;
     }
@@ -454,6 +501,107 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
 
     if (legacyError != null && v2Items.isEmpty) throw legacyError;
     return _mergeApprovalPlans(legacyItems, v2Items);
+  }
+
+  Future<List<Map<String, dynamic>>> _flattenLegacyApprovalQueue(
+    List<Map<String, dynamic>> items, {
+    String? divisionId,
+    String? unitId,
+    String? taskDate,
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    if (items.isEmpty || items.any(_isApprovalPlanRow)) {
+      return items.where(_isApprovalPlanRow).toList();
+    }
+
+    if ((unitId ?? '').isEmpty) {
+      final plans = <Map<String, dynamic>>[];
+      for (final unit in items) {
+        final resolvedUnitId = _firstText([
+          unit['unitId'],
+          unit['id'],
+          unit['carId'],
+        ]);
+        if (resolvedUnitId.isEmpty) continue;
+        final divisions = await _fetchLegacyApprovalItems(
+          unitId: resolvedUnitId,
+          taskDate: taskDate,
+          limit: limit,
+          offset: offset,
+        );
+        plans.addAll(
+          await _flattenLegacyApprovalQueue(
+            divisions,
+            unitId: resolvedUnitId,
+            taskDate: taskDate,
+            limit: limit,
+            offset: offset,
+          ),
+        );
+      }
+      return plans;
+    }
+
+    if ((divisionId ?? '').isEmpty) {
+      final plans = <Map<String, dynamic>>[];
+      for (final division in items) {
+        final resolvedDivisionId = _firstText([
+          division['divisionId'],
+          division['id'],
+        ]);
+        if (resolvedDivisionId.isEmpty) continue;
+        plans.addAll(
+          (await _fetchLegacyApprovalItems(
+            unitId: unitId,
+            divisionId: resolvedDivisionId,
+            taskDate: taskDate,
+            limit: limit,
+            offset: offset,
+          )).where(_isApprovalPlanRow),
+        );
+      }
+      return plans;
+    }
+
+    return const <Map<String, dynamic>>[];
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchLegacyApprovalItems({
+    String? unitId,
+    String? divisionId,
+    String? taskDate,
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    final response = await apiClient.get(
+      ApiEndpoints.jobPlans,
+      queryParameters: {
+        'action': 'approval_queue',
+        'userId': sessionManager.employeeId ?? '',
+        if ((divisionId ?? '').isNotEmpty) 'divisionId': divisionId,
+        if ((unitId ?? '').isNotEmpty) 'unitId': unitId,
+        if ((taskDate ?? '').isNotEmpty) 'taskDate': taskDate,
+        'limit': limit,
+        'offset': offset,
+      },
+    );
+    return _itemsFromPayload(response.data);
+  }
+
+  bool _isApprovalPlanRow(Map<String, dynamic> item) {
+    return _firstText([
+      item['planId'],
+      item['plan_id'],
+      item['coreId'],
+      item['core_id'],
+      item['assignedUserId'],
+      item['assigned_user_id'],
+      item['employeeId'],
+      item['employee_id'],
+      item['jobdescription'],
+      item['jobDescription'],
+    ]).isNotEmpty;
   }
 
   @override
@@ -900,13 +1048,93 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
         .toList();
     if (normalizedItems.isEmpty) return <String>[];
 
+    final rejectedItems = normalizedItems.where(_isRejectedDraftItem).toList();
+    final v2RejectedItems = rejectedItems
+        .where(_isV2RejectedDraftItem)
+        .toList();
+    final legacyRejectedItems = rejectedItems
+        .where((item) => !_isV2RejectedDraftItem(item))
+        .toList();
+    final freshItems = normalizedItems
+        .where((item) => !_isRejectedDraftItem(item))
+        .toList();
     final countdownItems = normalizedItems
+        .where((item) => !_isRejectedDraftItem(item))
         .where(_isCountdownDraftItem)
         .toList();
-    final legacyItems = normalizedItems
+    final legacyItems = freshItems
         .where((item) => !_isCountdownDraftItem(item))
         .toList();
     final createdIds = <String>[];
+
+    for (final item in v2RejectedItems) {
+      final rejectedPlanId = _rejectedPlanId(item);
+      final editResponse = await apiClient.put(
+        ApiEndpoints.jobPlanV2(rejectedPlanId),
+        data: {
+          'action': 'edit_draft',
+          'userId': userId,
+          'commandId': _draftCommandId(userId, item, 'edit-rejected'),
+          'expectedVersion':
+              _intValue(item['rejectedPlanVersion'] ?? item['version']) ?? 1,
+          'employeeId': '${item['assignedUserId'] ?? item['employeeId'] ?? ''}'
+              .trim(),
+          'taskDate': '${item['taskDate'] ?? item['workDate'] ?? ''}'.trim(),
+          'plannedStartMinute': _draftStartMinute(item),
+          'plannedWorkMinutes': _draftWorkMinutes(item),
+          'jobDescription': _itemJobDescription(item),
+          'note': item['note']?.toString(),
+        },
+      );
+      final editPayload = editResponse.data;
+      final editData = editPayload is Map<String, dynamic>
+          ? editPayload['data']
+          : null;
+      final nextVersion =
+          _intValue(
+            editData is Map<String, dynamic>
+                ? editData['version']
+                : (editPayload is Map<String, dynamic>
+                      ? editPayload['version']
+                      : null),
+          ) ??
+          ((_intValue(item['rejectedPlanVersion'] ?? item['version']) ?? 1) +
+              1);
+
+      await apiClient.put(
+        ApiEndpoints.jobPlanV2(rejectedPlanId),
+        data: {
+          'action': 'submit',
+          'userId': userId,
+          'commandId': _draftCommandId(userId, item, 'resubmit'),
+          'expectedVersion': nextVersion,
+        },
+      );
+      createdIds.add(rejectedPlanId);
+    }
+
+    for (final item in legacyRejectedItems) {
+      final rejectedPlanId = _rejectedPlanId(item);
+      final response = await apiClient.put(
+        ApiEndpoints.jobPlans,
+        data: {
+          'action': 'resubmit',
+          'userId': userId,
+          'planId': rejectedPlanId,
+          'items': [item],
+        },
+      );
+      final payload = response.data;
+      if (payload is Map<String, dynamic>) {
+        final data = payload['data'];
+        final planId = data is Map<String, dynamic>
+            ? data['planId'] ?? data['plan_id']
+            : payload['planId'] ?? payload['plan_id'];
+        createdIds.add((planId ?? rejectedPlanId).toString());
+      } else {
+        createdIds.add(rejectedPlanId);
+      }
+    }
 
     for (final item in countdownItems) {
       final response = await apiClient.post(
@@ -1351,34 +1579,94 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
   }
 
   Map<String, dynamic> _normalizePlan(Map<String, dynamic> item) {
-    final assignedUserId = '${item['assignedUserId'] ?? ''}';
-    final assignedTo =
-        '${item['assignedUserName'] ?? item['employeeName'] ?? item['full_name'] ?? (assignedUserId.isNotEmpty ? assignedUserId : '-')}';
-    final assignedDivision =
-        '${item['divisionName'] ?? item['division_name'] ?? item['division'] ?? ''}';
+    final assignedUserId = _firstText([
+      item['assignedUserId'],
+      item['assigned_user_id'],
+      item['employeeId'],
+      item['employee_id'],
+    ]);
+    final assignedTo = _firstText([
+      item['assignedUserName'],
+      item['assigned_user_name'],
+      item['employeeName'],
+      item['employee_name'],
+      item['full_name'],
+      item['assignedTo'],
+      item['assigned_to'],
+      if (assignedUserId.isNotEmpty) assignedUserId,
+    ]);
+    final assignedDivision = _firstText([
+      item['assignedDivision'],
+      item['assigned_division'],
+      item['divisionName'],
+      item['division_name'],
+      item['division'],
+    ]);
+    final plannedWorkMinutes = _intValue(
+      item['plannedWorkMinutes'] ??
+          item['planned_work_minutes'] ??
+          item['durationMinutes'] ??
+          item['duration_minutes'],
+    );
     final dailyTarget = _parseHours(
-      item['targetHours'] ?? item['dailyTargetHours'],
+      plannedWorkMinutes != null
+          ? plannedWorkMinutes / 60
+          : item['targetHours'] ?? item['dailyTargetHours'],
+    );
+    final plannedStartMinute = _intValue(
+      item['plannedStartMinute'] ??
+          item['planned_start_minute'] ??
+          item['startMinute'] ??
+          item['start_minute'],
+    );
+    final plannedFinishMinute = _intValue(
+      item['plannedFinishMinute'] ?? item['planned_finish_minute'],
     );
     final startTime =
+        (plannedStartMinute == null
+            ? null
+            : _minutesToClock(plannedStartMinute)) ??
         _normalizeTime(item['startTime'] ?? item['targetStartHours']) ??
         '08:00';
     final finishTime =
+        (plannedFinishMinute == null
+            ? null
+            : _minutesToClock(plannedFinishMinute)) ??
         _normalizeTime(item['finishTime'] ?? item['targetFinishHours']) ??
         _addHours(startTime, dailyTarget);
-    final taskDate = _toDate(item['taskDate']);
+    final taskDate = _toDate(
+      item['taskDate'] ??
+          item['task_date'] ??
+          item['workDate'] ??
+          item['work_date'],
+    );
     final normalizedStatus = _normalizeApprovalStatus(_pickStatusValue(item));
 
     return {
-      'planId': '${item['planId'] ?? ''}',
-      'coreId': '${item['coreId'] ?? ''}',
-      'carId': '${item['carId'] ?? ''}',
+      'planId': _firstText([item['planId'], item['plan_id'], item['id']]),
+      'coreId': _firstText([item['coreId'], item['core_id']]),
+      'carId': _firstText([item['carId'], item['car_id']]),
       'unitId': '${item['unitId'] ?? item['carId'] ?? ''}',
       'divisionId': '${item['divisionId'] ?? item['division_id'] ?? ''}',
       'panelId': '${item['panelId'] ?? item['panel_id'] ?? ''}',
       'sourceType': '${item['sourceType'] ?? 'ADDITIONAL'}',
       'sourceRefId': '${item['sourceRefId'] ?? ''}',
-      'unitName': '${item['unitName'] ?? item['unit_name'] ?? '-'}',
-      'panelName': '${item['panelName'] ?? item['panel_name'] ?? '-'}',
+      'unitName': _firstText([
+        item['unitName'],
+        item['unit_name'],
+        item['carName'],
+        item['car_name'],
+        item['carId'],
+        item['car_id'],
+      ]),
+      'panelName': _firstText([
+        item['panelName'],
+        item['panel_name'],
+        item['sectionName'],
+        item['section_name'],
+        item['panelCustomNote'],
+        item['panel_custom_note'],
+      ]),
       'assignedDivision': assignedDivision,
       'assignedUserId': assignedUserId,
       'assignedTo': assignedTo,

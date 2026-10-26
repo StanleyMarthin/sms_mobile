@@ -54,6 +54,10 @@ void main() {
         'https://api.stanleymarthin.com/sm/catalog/components',
       );
       expect(
+        ApiEndpoints.catalogUnits,
+        'https://api.stanleymarthin.com/sm/units/catalog',
+      );
+      expect(
         ApiEndpoints.unitCatalogOpenPanel('220S'),
         'https://api.stanleymarthin.com/sm/units/220S/catalog',
       );

@@ -94,6 +94,8 @@ class LocalTaskDataSource implements RemoteTaskDataSource {
     String? commandId,
     int? expectedVersion,
     String? v2Action,
+    int? plannedStartMinute,
+    int? plannedWorkMinutes,
   }) async {
     await Future<void>.delayed(Duration(milliseconds: 600));
     final tasks = await _loadTasks();

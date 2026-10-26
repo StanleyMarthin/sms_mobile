@@ -241,6 +241,8 @@ void main() {
       commandId: 'cmd-resume-1',
       expectedVersion: 11,
       v2Action: 'resume',
+      plannedStartMinute: 9 * 60,
+      plannedWorkMinutes: 90,
     );
 
     final payload = adapter.request!.data as Map<String, dynamic>;
@@ -248,5 +250,7 @@ void main() {
     expect(payload['commandId'], 'cmd-resume-1');
     expect(payload['expectedVersion'], 11);
     expect(payload.containsKey('resumeAt'), isTrue);
+    expect(payload['plannedStartMinute'], 9 * 60);
+    expect(payload['plannedWorkMinutes'], 90);
   });
 }

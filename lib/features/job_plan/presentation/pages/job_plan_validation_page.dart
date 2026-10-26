@@ -13,6 +13,7 @@ import 'package:sm_system/core/di/injection.dart';
 import '../../domain/entities/job_plan.dart';
 import '../../domain/repositories/job_plan_repository.dart';
 import '../utils/job_plan_command_feedback.dart';
+import '../widgets/job_plan_operational_browser.dart';
 
 class JobPlanValidationPage extends StatefulWidget {
   const JobPlanValidationPage({super.key, this.initialPlans, this.repository});
@@ -25,45 +26,21 @@ class JobPlanValidationPage extends StatefulWidget {
 }
 
 class _JobPlanValidationPageState extends State<JobPlanValidationPage> {
-  late Future<List<JobPlan>> _future;
-
-  @override
-  void initState() {
-    super.initState();
-    _future = _load();
-  }
-
-  Future<List<JobPlan>> _load() {
-    if (widget.initialPlans != null) return Future.value(widget.initialPlans!);
-    return (widget.repository ?? sl<JobPlanRepository>()).listOperationalPlans(
-      executionState: 'FINISHED_PENDING_VALIDATION',
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<JobPlan>>(
-      future: _future,
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final plans = snapshot.data!
-            .where(
-              (plan) => plan.executionState == 'FINISHED_PENDING_VALIDATION',
-            )
-            .toList();
-        if (plans.isEmpty) {
-          return const Center(child: Text('Tidak ada validasi'));
-        }
-        return ListView.separated(
-          padding: const EdgeInsets.all(12),
-          itemCount: plans.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
-          itemBuilder: (context, index) =>
-              _ValidationCard(plan: plans[index], onPass: _pass),
-        );
-      },
+    return JobPlanOperationalBrowser(
+      initialPlans: widget.initialPlans,
+      repository: widget.repository,
+      executionState: 'FINISHED_PENDING_VALIDATION',
+      emptyLabel: 'Tidak ada rencana yang menunggu validasi.',
+      predicate: (plan) => plan.executionState == 'FINISHED_PENDING_VALIDATION',
+      actionBuilder: (context, plan, reload) => _ValidationAction(
+        plan: plan,
+        onPass: (note) async {
+          await _pass(plan, note);
+          await reload();
+        },
+      ),
     );
   }
 
@@ -81,53 +58,26 @@ class _JobPlanValidationPageState extends State<JobPlanValidationPage> {
         progressSeen: 100,
         note: note,
       );
-      setState(() {
-        _future = _load();
-      });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(JobPlanCommandFeedback.message(e))),
       );
-      if (JobPlanCommandFeedback.shouldRefresh(e)) {
-        setState(() {
-          _future = _load();
-        });
-      }
     }
   }
 }
 
-class _ValidationCard extends StatelessWidget {
-  const _ValidationCard({required this.plan, required this.onPass});
+class _ValidationAction extends StatelessWidget {
+  const _ValidationAction({required this.plan, required this.onPass});
 
   final JobPlan plan;
-  final Future<void> Function(JobPlan plan, String? note) onPass;
+  final Future<void> Function(String? note) onPass;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              plan.description,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            Text(plan.panelName),
-            Text('Actual: ${_hours(plan.accumulatedMinutes)}'),
-            const Text('Status:'),
-            const Text('Waiting Validation'),
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: () => _openPass(context),
-              child: const Text('PASS'),
-            ),
-          ],
-        ),
-      ),
+    return FilledButton(
+      onPressed: () => _openPass(context),
+      child: const Text('Setujui validasi'),
     );
   }
 
@@ -153,13 +103,6 @@ class _ValidationCard extends StatelessWidget {
         ],
       ),
     );
-    if (ok == true) await onPass(plan, note.text.trim());
-  }
-
-  String _hours(int minutes) {
-    if (minutes <= 0) return '0 jam';
-    final hours = minutes ~/ 60;
-    final rest = minutes % 60;
-    return rest == 0 ? '$hours jam' : '$hours jam $rest menit';
+    if (ok == true) await onPass(note.text.trim());
   }
 }

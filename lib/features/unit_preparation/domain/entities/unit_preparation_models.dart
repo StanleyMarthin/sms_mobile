@@ -229,6 +229,10 @@ class CatalogItem {
   final List<CatalogMapping> mappings;
 
   bool get isConfirmed => surveyStatus == 'CONFIRMED';
+  bool get isSurveyed =>
+      surveyStatus == 'CONFIRMED' ||
+      surveyStatus == 'DONE' ||
+      surveyStatus == 'DRAFT';
 
   factory CatalogItem.fromJson(Map<String, dynamic> json) => CatalogItem(
     id: _intValue(json['id']),

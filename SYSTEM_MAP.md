@@ -10,6 +10,14 @@ Side Effects: Tidak ada. Wajib diperbarui saat flow utama, route, struktur modul
 
 # SYSTEM MAP
 
+QC history: `QcTab` -> `QcHistoryPage` -> `RemoteQcDataSource.getHistory`
+-> `GET /sm/qc/history` -> `sm_qc_inspections`; tanggal/unit/divisi/hasil
+difilter di server berdasarkan scope sesi. Hasil dari web/mobile memakai tabel yang sama.
+
+QC queue hanya mengambil actual terbaru yang selesai 100%. KD dan QA dapat memeriksa
+secara independen. KD saja masih menunggu QA; QA adalah keputusan akhir, termasuk
+jika KD masuk setelah QA. Reject KD tidak membuat rework sebelum keputusan QA.
+
 ---
 
 ## 0. Verification Scope

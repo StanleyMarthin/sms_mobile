@@ -41,6 +41,8 @@ class StartJobParams {
   final String? commandId;
   final int? expectedVersion;
   final String? v2Action;
+  final int? plannedStartMinute;
+  final int? plannedWorkMinutes;
 
   /// Creates a new StartJobParams instance.
   ///
@@ -54,6 +56,8 @@ class StartJobParams {
     this.commandId,
     this.expectedVersion,
     this.v2Action,
+    this.plannedStartMinute,
+    this.plannedWorkMinutes,
   });
 }
 
@@ -153,6 +157,8 @@ class StartJobUseCase {
       commandId: params.commandId,
       expectedVersion: params.expectedVersion,
       v2Action: params.v2Action,
+      plannedStartMinute: params.plannedStartMinute,
+      plannedWorkMinutes: params.plannedWorkMinutes,
     );
   }
 }

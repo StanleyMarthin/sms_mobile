@@ -8,6 +8,7 @@ Side Effects: Menentukan navigasi tampilan task execution atau monitoring manage
 import 'package:flutter/material.dart';
 
 import '../../../../core/auth/rbac.dart';
+import '../../../../core/constants/app_colors.dart';
 import '../../../../core/di/injection.dart';
 import '../../../../core/session/session_manager.dart';
 import '../../domain/entities/task_filter.dart';
@@ -98,7 +99,7 @@ class TaskSectionPage extends StatelessWidget {
   }
 }
 
-class _KdTaskModePage extends StatelessWidget {
+class _KdTaskModePage extends StatefulWidget {
   const _KdTaskModePage({
     required this.isOvertime,
     this.focusTaskId,
@@ -110,39 +111,105 @@ class _KdTaskModePage extends StatelessWidget {
   final DateTime? initialDate;
 
   @override
-  Widget build(BuildContext context) {
-    final taskType = isOvertime ? TaskType.overtime : TaskType.daily;
-    final picTitle = isOvertime ? 'Lembur Saya' : 'Task Saya';
+  State<_KdTaskModePage> createState() => _KdTaskModePageState();
+}
 
-    return DefaultTabController(
-      length: 2,
-      child: Column(
-        children: [
-          TabBar(
-            tabs: [
-              Tab(text: 'Monitoring'),
-              Tab(text: 'PIC Saya'),
-            ],
-          ),
-          Expanded(
-            child: TabBarView(
+class _KdTaskModePageState extends State<_KdTaskModePage> {
+  int _selectedIndex = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final taskType = widget.isOvertime ? TaskType.overtime : TaskType.daily;
+    final picTitle = widget.isOvertime ? 'Lembur Saya' : 'Task Saya';
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          child: Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceCard,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
               children: [
-                TaskViewPage(
-                  taskType: taskType,
-                  focusTaskId: focusTaskId,
-                  initialDate: initialDate,
+                _ModeTab(
+                  label: 'Monitoring',
+                  selected: _selectedIndex == 0,
+                  onTap: () => setState(() => _selectedIndex = 0),
                 ),
-                MechanicTaskPage(
-                  isOvertime: isOvertime,
-                  title: picTitle,
-                  focusTaskId: focusTaskId,
-                  initialDate: initialDate,
-                  forceOwnOnly: true,
+                _ModeTab(
+                  label: 'PIC Saya',
+                  selected: _selectedIndex == 1,
+                  onTap: () => setState(() => _selectedIndex = 1),
                 ),
               ],
             ),
           ),
-        ],
+        ),
+        Expanded(
+          child: IndexedStack(
+            index: _selectedIndex,
+            children: [
+              TaskViewPage(
+                taskType: taskType,
+                focusTaskId: widget.focusTaskId,
+                initialDate: widget.initialDate,
+              ),
+              MechanicTaskPage(
+                isOvertime: widget.isOvertime,
+                title: picTitle,
+                focusTaskId: widget.focusTaskId,
+                initialDate: widget.initialDate,
+                forceOwnOnly: true,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ModeTab extends StatelessWidget {
+  const _ModeTab({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: InkWell(
+        onTap: selected ? null : onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOut,
+          height: 44,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.gold.withValues(alpha: 0.18)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: selected ? AppColors.gold : AppColors.textMuted,
+            ),
+          ),
+        ),
       ),
     );
   }

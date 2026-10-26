@@ -67,17 +67,30 @@ void main() {
       expect(breakdown.totalWorkedHours, 9);
     });
 
-    test('splits saturday work using the 14:00 overtime threshold', () {
+    test('does not count overtime before 18:00 activation', () {
       final breakdown = TaskExecutionFlowHelper.splitWorkedHours(
         taskDate: '2026-05-16',
         startTime: const TimeOfDay(hour: 8, minute: 0),
-        finishTime: const TimeOfDay(hour: 16, minute: 0),
-        breakDurationMinutes: 0,
+        finishTime: const TimeOfDay(hour: 17, minute: 30),
+        breakDurationMinutes: 60,
       );
 
-      expect(breakdown.normalHours, 6);
-      expect(breakdown.overtimeHours, 2);
-      expect(breakdown.totalWorkedHours, 8);
+      expect(breakdown.normalHours, 8.5);
+      expect(breakdown.overtimeHours, 0);
+      expect(breakdown.totalWorkedHours, 8.5);
+    });
+
+    test('counts overtime from 17:00 once work finishes at 18:00', () {
+      final breakdown = TaskExecutionFlowHelper.splitWorkedHours(
+        taskDate: '2026-05-16',
+        startTime: const TimeOfDay(hour: 8, minute: 0),
+        finishTime: const TimeOfDay(hour: 18, minute: 0),
+        breakDurationMinutes: 60,
+      );
+
+      expect(breakdown.normalHours, 8);
+      expect(breakdown.overtimeHours, 1);
+      expect(breakdown.totalWorkedHours, 9);
     });
   });
 }

@@ -673,7 +673,7 @@ List<_MenuItem> _buildMenusForSession(SessionManager session) {
     menus.add(
       _MenuItem(
         icon: Icons.fact_check_outlined,
-        label: 'Persiapan\nUnit',
+        label: 'Pendataan\nUnit',
         route: '/unit-preparation',
         color: alt(),
       ),

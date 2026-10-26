@@ -29,6 +29,7 @@ class QcItem {
     required this.panelName,
     required this.jobName,
     required this.mechanicDivision,
+    this.picName,
     required this.totalActualHours,
     required this.targetHoursRevised,
     required this.countdownStatus,
@@ -47,6 +48,7 @@ class QcItem {
   final String panelName;
   final String jobName;
   final String mechanicDivision;
+  final String? picName;
   final double totalActualHours;
   final double targetHoursRevised;
   final String countdownStatus;
@@ -70,6 +72,7 @@ class QcItem {
     'panelName': panelName,
     'jobName': jobName,
     'mechanicDivision': mechanicDivision,
+    'picName': picName,
     'totalActualHours': totalActualHours,
     'targetHoursRevised': targetHoursRevised,
     'countdownStatus': countdownStatus,
@@ -91,6 +94,7 @@ class QcItem {
       panelName: map['panelName'] as String,
       jobName: map['jobName'] as String,
       mechanicDivision: map['mechanicDivision'] as String,
+      picName: map['picName'] as String?,
       totalActualHours: (map['totalActualHours'] as num).toDouble(),
       targetHoursRevised: (map['targetHoursRevised'] as num).toDouble(),
       countdownStatus: map['countdownStatus'] as String,

@@ -29,6 +29,7 @@ import 'package:sm_system/features/countdown/presentation/utils/countdown_helper
 import 'package:sm_system/features/job_plan/presentation/utils/job_plan_allocation_helper.dart';
 import 'package:sm_system/features/job_plan/presentation/utils/job_plan_additional_draft_helper.dart';
 import 'package:sm_system/features/job_plan/presentation/utils/job_plan_approval_gate.dart';
+import 'package:sm_system/features/job_plan/presentation/utils/job_plan_command_feedback.dart';
 import 'package:sm_system/features/job_plan/presentation/utils/job_plan_job_type_helper.dart';
 import 'package:sm_system/features/task_execution/presentation/utils/task_execution_helper.dart';
 import 'package:sm_system/core/utils/snackbar_helper.dart';
@@ -50,6 +51,43 @@ String _pickJobPlanText(Iterable<Object?> values, [String fallback = '']) {
 String? _pickNullableJobPlanText(Iterable<Object?> values) {
   final value = _pickJobPlanText(values);
   return value.isEmpty ? null : value;
+}
+
+String _formatJobPlanDate(DateTime dt) {
+  return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+}
+
+String _calculateJobPlanDeadlineDate(DateTime startDate, double targetHours) {
+  if (targetHours <= 0) return _formatJobPlanDate(startDate);
+  var date = DateTime(startDate.year, startDate.month, startDate.day);
+  var remainingMinutes = (targetHours * 60).ceil();
+
+  for (var guard = 0; guard < 730; guard++) {
+    final capacityMinutes = switch (date.weekday) {
+      DateTime.sunday => 0,
+      DateTime.saturday => 5 * 60,
+      _ => 8 * 60,
+    };
+    if (capacityMinutes > 0) {
+      remainingMinutes -= capacityMinutes;
+      if (remainingMinutes <= 0) return _formatJobPlanDate(date);
+    }
+    date = date.add(Duration(days: 1));
+  }
+
+  return _formatJobPlanDate(startDate);
+}
+
+double? _parseJobPlanHoursText(String raw) {
+  final text = raw.trim();
+  if (text.isEmpty) return null;
+  if (text.contains(':')) {
+    final parts = text.split(':');
+    final hours = double.tryParse(parts[0]) ?? 0;
+    final minutes = double.tryParse(parts.length > 1 ? parts[1] : '0') ?? 0;
+    return hours + minutes / 60.0;
+  }
+  return double.tryParse(text);
 }
 
 bool _isTechnicalDivisionLabel(Object? value) {
@@ -121,6 +159,74 @@ bool _canReviewApprovalStatus(SessionManager session, String status) {
   return JobPlanApprovalGate.canReview(
     accessBucket: session.accessBucket,
     status: status,
+  );
+}
+
+bool _usesV2ApprovalCommand(JobPlan plan) {
+  final source = (plan.readSource ?? '').trim().toUpperCase();
+  final approvalState = (plan.approvalState ?? '').trim().toUpperCase();
+  return plan.version > 0 ||
+      source == 'V2' ||
+      const {
+        'DIVISION_REVIEW',
+        'UNIT_REVIEW',
+        'MANAGEMENT_REVIEW',
+        'APPROVED',
+        'REJECTED',
+      }.contains(approvalState);
+}
+
+CommandMetadata _approvalCommandMetadata(JobPlan plan, String action) {
+  return CommandMetadata(
+    commandId:
+        'mobile-v2-$action-${plan.planId}-${DateTime.now().microsecondsSinceEpoch}',
+    expectedVersion: plan.version <= 0 ? 1 : plan.version,
+  );
+}
+
+Future<void> _approveJobPlanForReview({
+  required JobPlanRepository repository,
+  required SessionManager session,
+  required JobPlan plan,
+}) async {
+  if (_usesV2ApprovalCommand(plan)) {
+    await repository.mutateApproval(
+      planId: plan.planId,
+      action: 'approve',
+      metadata: _approvalCommandMetadata(plan, 'approve'),
+    );
+    return;
+  }
+
+  final result = await repository.approvePlan(
+    planId: plan.planId,
+    userId: session.employeeId ?? '',
+  );
+  Object? failure;
+  result.fold((error) => failure = error, (_) {});
+  if (failure != null) throw failure!;
+}
+
+Future<void> _rejectJobPlanForReview({
+  required JobPlanRepository repository,
+  required SessionManager session,
+  required JobPlan plan,
+  required String rejectNote,
+}) async {
+  if (_usesV2ApprovalCommand(plan)) {
+    await repository.mutateApproval(
+      planId: plan.planId,
+      action: 'reject',
+      metadata: _approvalCommandMetadata(plan, 'reject'),
+      rejectReason: rejectNote,
+    );
+    return;
+  }
+
+  await repository.rejectPlan(
+    planId: plan.planId,
+    userId: session.employeeId ?? '',
+    rejectNote: rejectNote,
   );
 }
 
@@ -815,7 +921,9 @@ class _JobPlanPageState extends State<JobPlanPage>
         raw['panelSectionName'],
         raw['panelSection'],
       ]),
-      'Panel belum tersedia',
+      plan.sourceType.toUpperCase() == 'ADDITIONAL'
+          ? 'Pekerjaan tambahan'
+          : 'Panel belum tersedia',
     );
     final detailDivision = _humanizeJobPlanLabel(
       _pickJobPlanText([
@@ -829,8 +937,9 @@ class _JobPlanPageState extends State<JobPlanPage>
     final detailDescription = _pickJobPlanText([
       plan.description,
       raw['jobdescription'],
+      raw['jobDescription'],
       raw['description'],
-    ], 'PIC belum tersedia');
+    ], 'Jobdesc belum tersedia');
     final detailNote = _pickJobPlanText([
       plan.note,
       raw['catatan'],
@@ -854,6 +963,7 @@ class _JobPlanPageState extends State<JobPlanPage>
       plan.panelCustomNote,
     ]);
     final detailPic = _jobPlanPersonLabel([
+      plan.resolvedEmployeeName,
       plan.employeeName,
       plan.assignedTo,
       plan.assignedUserId,
@@ -977,7 +1087,12 @@ class _JobPlanPageState extends State<JobPlanPage>
                       ),
                     _ApprovalDetailField(
                       label: 'Tanggal Kerja',
-                      value: _pickJobPlanText([plan.workDate], '-'),
+                      value: _pickJobPlanText([
+                        plan.resolvedTaskDate,
+                        plan.workDate,
+                        raw['taskDate'],
+                        raw['task_date'],
+                      ], '-'),
                     ),
                     _ApprovalDetailField(
                       label: 'Jam Kerja',
@@ -1170,9 +1285,10 @@ class _JobPlanPageState extends State<JobPlanPage>
                                       if (note == null || note.isEmpty) return;
                                       setLocalState(() => isActing = true);
                                       try {
-                                        await _repository.rejectPlan(
-                                          planId: plan.planId,
-                                          userId: _session.employeeId ?? '',
+                                        await _rejectJobPlanForReview(
+                                          repository: _repository,
+                                          session: _session,
+                                          plan: plan,
                                           rejectNote: note,
                                         );
                                         _triggerRefresh();
@@ -1187,9 +1303,22 @@ class _JobPlanPageState extends State<JobPlanPage>
                                             ),
                                           );
                                         }
-                                      } catch (_) {
+                                      } catch (error) {
                                         if (ctx.mounted) {
                                           setLocalState(() => isActing = false);
+                                        }
+                                        if (mounted) {
+                                          AppNotification.showError(
+                                            context,
+                                            JobPlanCommandFeedback.message(
+                                              error,
+                                            ),
+                                          );
+                                          if (JobPlanCommandFeedback.shouldRefresh(
+                                            error,
+                                          )) {
+                                            _triggerRefresh();
+                                          }
                                         }
                                       }
                                     },
@@ -1216,9 +1345,10 @@ class _JobPlanPageState extends State<JobPlanPage>
                                   : () async {
                                       setLocalState(() => isActing = true);
                                       try {
-                                        await _repository.approvePlan(
-                                          planId: plan.planId,
-                                          userId: _session.employeeId ?? '',
+                                        await _approveJobPlanForReview(
+                                          repository: _repository,
+                                          session: _session,
+                                          plan: plan,
                                         );
                                         _triggerRefresh();
                                         if (ctx.mounted) Navigator.pop(ctx);
@@ -1234,9 +1364,22 @@ class _JobPlanPageState extends State<JobPlanPage>
                                             ),
                                           );
                                         }
-                                      } catch (_) {
+                                      } catch (error) {
                                         if (ctx.mounted) {
                                           setLocalState(() => isActing = false);
+                                        }
+                                        if (mounted) {
+                                          AppNotification.showError(
+                                            context,
+                                            JobPlanCommandFeedback.message(
+                                              error,
+                                            ),
+                                          );
+                                          if (JobPlanCommandFeedback.shouldRefresh(
+                                            error,
+                                          )) {
+                                            _triggerRefresh();
+                                          }
                                         }
                                       }
                                     },
@@ -1317,6 +1460,8 @@ class _JobPlanPageState extends State<JobPlanPage>
       'draftItemId': 'rejected_${plan.planId}',
       'fromRejectedPlan': true,
       'rejectedPlanId': plan.planId,
+      'rejectedPlanVersion': plan.version,
+      'rejectedReadSource': plan.readSource,
       'coreId': plan.coreId,
       'carId': plan.carId,
       'divisionId': plan.divisionId ?? plan.assignedDivision,
@@ -1357,16 +1502,6 @@ class _JobPlanPageState extends State<JobPlanPage>
       sourceType: 'COUNTDOWN',
       replaceItems: true,
       note: existingDraft?['note']?.toString(),
-    );
-    await _repository.mutateApproval(
-      planId: plan.planId,
-      action: 'cancel',
-      metadata: CommandMetadata(
-        commandId:
-            'mobile-cancel-rejected-${plan.planId}-${DateTime.now().millisecondsSinceEpoch}',
-        expectedVersion: plan.version <= 0 ? 1 : plan.version,
-      ),
-      rejectReason: 'Dipindahkan kembali ke draft oleh pengaju',
     );
     _triggerRefresh();
     if (_tabController.length > 1) {
@@ -2091,6 +2226,10 @@ class _CountdownPlanFormPageState extends State<_CountdownPlanFormPage> {
 
     try {
       final List<Map<String, dynamic>> draftItems = [];
+      final rejectedPlanId = (widget.initialDraft?['rejectedPlanId'] ?? '')
+          .toString();
+      final existingDraftItemId =
+          widget.initialDraft?['draftItemId']?.toString() ?? '';
 
       final totalSessionHours = hrs;
       final allocations = JobPlanAllocationHelper.allocateSequential(
@@ -2107,14 +2246,24 @@ class _CountdownPlanFormPageState extends State<_CountdownPlanFormPage> {
             .toList(),
       );
 
+      final autoDeadlineDate = _calculateJobPlanDeadlineDate(
+        _selectedDate,
+        totalSessionHours,
+      );
+
       for (final allocation in allocations) {
         final job = _selectedJobs.firstWhere(
           (item) => item.id == allocation.jobId,
         );
+        final draftIndex = draftItems.length;
 
         final draftItem = {
-          'draftItemId':
-              'draft_${DateTime.now().microsecondsSinceEpoch}_${draftItems.length}',
+          'draftItemId': existingDraftItemId.isNotEmpty && draftIndex == 0
+              ? existingDraftItemId
+              : 'draft_${DateTime.now().microsecondsSinceEpoch}_$draftIndex',
+          if (widget.initialDraft?['fromRejectedPlan'] == true)
+            'fromRejectedPlan': true,
+          if (rejectedPlanId.isNotEmpty) 'rejectedPlanId': rejectedPlanId,
           'sourceType': 'COUNTDOWN',
           'coreId': job.id,
           'carId': _selectedUnit!.carId,
@@ -2131,6 +2280,8 @@ class _CountdownPlanFormPageState extends State<_CountdownPlanFormPage> {
           'jobDescription': job.jobdesc,
           'targetHours': allocation.allocatedHours,
           'taskDate': _selectedDate.toIso8601String().split('T').first,
+          'startDate': _formatDate(_selectedDate),
+          'deadlineDate': autoDeadlineDate,
           'startTime': CountdownHelper.formatTime(allocation.startTime),
           'finishTime': CountdownHelper.formatTime(allocation.finishTime),
           'isOvertime': allocation.isOvertime,
@@ -2153,11 +2304,13 @@ class _CountdownPlanFormPageState extends State<_CountdownPlanFormPage> {
                   .toList();
           final editIndex =
               widget.editIndex ??
-              existingItems.indexWhere(
-                (t) =>
-                    t['draftItemId']?.toString() ==
-                    widget.initialDraft?['draftItemId']?.toString(),
-              );
+              existingItems.indexWhere((t) {
+                if (rejectedPlanId.isNotEmpty) {
+                  return t['rejectedPlanId']?.toString() == rejectedPlanId;
+                }
+                return t['draftItemId']?.toString() ==
+                    widget.initialDraft?['draftItemId']?.toString();
+              });
           if (editIndex >= 0 && editIndex < existingItems.length) {
             existingItems.removeAt(editIndex);
             existingItems.insertAll(editIndex, draftItems);
@@ -2711,22 +2864,24 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
   final TextEditingController _hoursCtrl = TextEditingController();
   final TextEditingController _totalProjectHoursCtrl = TextEditingController();
   final TextEditingController _initialFindingCtrl = TextEditingController();
+  final TextEditingController _jobDetailCtrl = TextEditingController();
   final TextEditingController _noteCtrl = TextEditingController();
   final Set<String> _selectedJobs = {};
 
   List<Map<String, dynamic>> _units = [];
   List<Map<String, dynamic>> _divisions = [];
   List<Map<String, dynamic>> _employees = [];
+  List<Map<String, dynamic>> _unitPanels = [];
 
   Map<String, dynamic>? _selectedUnit;
+  String? _selectedComponent;
   String? _selectedPanel;
+  String? _selectedPart;
   int? _selectedPanelId;
   String _selectedDivision = '';
   String? _selectedEmployeeId;
-  String? _selectedCategory;
 
   DateTime _selectedDate = DateTime.now();
-  DateTime? _startDate;
   DateTime? _deadlineDate;
 
   TimeOfDay _startTime = TimeOfDay(hour: 8, minute: 0);
@@ -2737,16 +2892,6 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
   bool _isNonTechnicalJob = false;
   bool _useFreeTextPanel = false;
   bool _useManualInput = false;
-
-  static final _panelCategories = [
-    'ENGINE',
-    'UNDERCARRIAGE',
-    'ELECTRICAL',
-    'INTERIOR',
-    'EXTERIOR',
-    'BODY',
-    'CUSTOM',
-  ];
 
   @override
   void initState() {
@@ -2768,6 +2913,7 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
     _hoursCtrl.dispose();
     _totalProjectHoursCtrl.dispose();
     _initialFindingCtrl.dispose();
+    _jobDetailCtrl.dispose();
     _noteCtrl.dispose();
     super.dispose();
   }
@@ -2808,14 +2954,16 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
     _selectedUnit = hydrated.selectedUnit;
     _selectedPanel = hydrated.selectedPanel;
     _selectedPanelId = hydrated.selectedPanelId;
+    _selectedComponent = draft['componentName']?.toString();
+    _selectedPart = draft['partName']?.toString();
     _useManualInput = hydrated.useManualInput;
     _useFreeTextPanel = hydrated.useFreeTextPanel;
     _sectionNameCtrl.text = hydrated.freeTextPanelName;
     _selectedJobs.addAll(hydrated.selectedJobs);
+    _jobDetailCtrl.text = (draft['detailPekerjaan'] ?? '').toString();
 
     _selectedDivision = hydrated.divisionLabel;
     _selectedEmployeeId = hydrated.selectedEmployeeId;
-    _selectedCategory = hydrated.selectedCategory;
     _selectedDate = DateTime.tryParse(draft['taskDate'] ?? '') ?? _selectedDate;
     final targetHours = switch (draft['targetHours']) {
       final num value => value.toDouble(),
@@ -2832,7 +2980,6 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
         totalProjectHours == null || totalProjectHours <= 0
         ? ''
         : TimeParser.formatDecimalToHHmm(totalProjectHours, isTriple: true);
-    _startDate = DateTime.tryParse((draft['startDate'] ?? '').toString());
     _deadlineDate = DateTime.tryParse((draft['deadlineDate'] ?? '').toString());
 
     final st = TimeParser.parseTimeOfDay(draft['startTime'] ?? '');
@@ -2853,6 +3000,100 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
     _noteCtrl.text = draft['note']?.toString() ?? '';
 
     _loadDivisionStaff();
+    if (_selectedUnit != null) {
+      _loadPanelsForUnit(_selectedUnit!['id']?.toString() ?? '');
+    }
+  }
+
+  String _panelDisplayName(Map<String, dynamic> item) {
+    return _pickJobPlanText([
+      item['panelName'],
+      item['panel_name'],
+      item['name'],
+      item['label'],
+      item['sectionName'],
+      item['section'],
+    ]);
+  }
+
+  String _componentDisplayName(Map<String, dynamic> item) {
+    return _pickJobPlanText([
+      item['componentName'],
+      item['component_name'],
+      item['component'],
+    ]);
+  }
+
+  String _partDisplayName(Map<String, dynamic> item) {
+    return _pickJobPlanText([
+      item['partName'],
+      item['part_name'],
+      item['namePart'],
+      item['name_part'],
+      item['itemName'],
+      item['item_name'],
+      item['label'],
+    ]);
+  }
+
+  List<Map<String, dynamic>> _uniqueOptionRows(
+    Iterable<Map<String, dynamic>> rows,
+    String Function(Map<String, dynamic>) labelBuilder,
+  ) {
+    final seen = <String>{};
+    final result = <Map<String, dynamic>>[];
+    for (final row in rows) {
+      final label = labelBuilder(row).trim();
+      if (label.isEmpty) continue;
+      if (seen.add(label.toUpperCase())) {
+        result.add({...row, '_label': label});
+      }
+    }
+    result.sort(
+      (a, b) => a['_label'].toString().compareTo(b['_label'].toString()),
+    );
+    return result;
+  }
+
+  List<Map<String, dynamic>> get _componentOptions {
+    return _uniqueOptionRows(_unitPanels, _componentDisplayName);
+  }
+
+  List<Map<String, dynamic>> get _panelOptions {
+    final rows = _unitPanels.where((item) {
+      if ((_selectedComponent ?? '').trim().isEmpty) return true;
+      return _componentDisplayName(item).toUpperCase() ==
+          _selectedComponent!.trim().toUpperCase();
+    });
+    return _uniqueOptionRows(rows, _panelDisplayName);
+  }
+
+  List<Map<String, dynamic>> get _partOptions {
+    final rows = _unitPanels.where((item) {
+      final panelOk =
+          (_selectedPanel ?? '').trim().isEmpty ||
+          _panelDisplayName(item).toUpperCase() ==
+              _selectedPanel!.trim().toUpperCase();
+      final componentOk =
+          (_selectedComponent ?? '').trim().isEmpty ||
+          _componentDisplayName(item).toUpperCase() ==
+              _selectedComponent!.trim().toUpperCase();
+      return panelOk && componentOk;
+    });
+    return _uniqueOptionRows(rows, _partDisplayName);
+  }
+
+  Future<void> _loadPanelsForUnit(String unitId) async {
+    if (unitId.trim().isEmpty) return;
+    try {
+      final drop = await _repository.getDropdowns(carId: unitId);
+      if (!mounted) return;
+      setState(() {
+        _unitPanels = List<Map<String, dynamic>>.from(drop['panels'] ?? []);
+      });
+    } catch (_) {
+      if (mounted) setState(() => _unitPanels = []);
+    }
   }
 
   Future<void> _loadDivisionStaff() async {
@@ -2901,6 +3142,10 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
     final manualUnit = _manualUnitCtrl.text.trim();
     final manualPanel = _manualPanelCtrl.text.trim();
     final manualJob = _manualJobCtrl.text.trim();
+    final detailPekerjaan = _jobDetailCtrl.text.trim();
+    final sourceNote = _noteCtrl.text.trim().isNotEmpty
+        ? _noteCtrl.text.trim()
+        : detailPekerjaan;
     final usesManualInput = _isNonTechnicalJob || _useManualInput;
     if (_isNonTechnicalJob) {
       if (manualJob.isEmpty) {
@@ -2942,12 +3187,27 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
 
     setState(() => _isSaving = true);
 
+    if (!usesManualInput && detailPekerjaan.isEmpty) {
+      AppNotification.showWarning(context, 'Detail pekerjaan wajib diisi.');
+      return;
+    }
+
     final effectiveSourceType = widget.isCountdown
         ? 'COUNTDOWN'
         : widget.isUrgent
         ? 'URGENT_ADDITIONAL'
         : 'ADDITIONAL';
-    final sourceNote = _noteCtrl.text.trim();
+    final explicitProjectHours = _parseJobPlanHoursText(
+      _totalProjectHoursCtrl.text,
+    );
+    final deadlineDateText = _deadlineDate != null
+        ? _formatDate(_deadlineDate!)
+        : _calculateJobPlanDeadlineDate(
+            _selectedDate,
+            _isNonTechnicalJob
+                ? targetHours
+                : (explicitProjectHours ?? targetHours),
+          );
 
     try {
       final dayLoad = await _employeeDayLoadFor(
@@ -2999,6 +3259,8 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
             assignedTo: selectedEmployee?['full_name']?.toString() ?? '-',
             description: job,
             targetHours: targetHours,
+            startDate: _formatDate(_selectedDate),
+            deadlineDate: deadlineDateText,
             workDate: _formatDate(_selectedDate),
             startTime: CountdownHelper.formatTime(_startTime),
             finishTime: CountdownHelper.formatTime(_finishTime),
@@ -3077,9 +3339,9 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
             'sectionName': _useFreeTextPanel
                 ? _sectionNameCtrl.text.trim()
                 : null,
-            'panelCategory': (usesManualInput || _useFreeTextPanel)
-                ? _selectedCategory
-                : null,
+            'componentName': _selectedComponent,
+            'partName': _selectedPart,
+            'panelCategory': null,
             'addPanelToMaster': false,
             'jobTypeId': jobTypeChoice?.id,
             'jobTypeName': jobTypeChoice == null ? job : jobTypeChoice.name,
@@ -3091,30 +3353,20 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
                 selectedEmployee?['full_name']?.toString() ??
                 '',
             'taskDate': _formatDate(_selectedDate),
-            'jobDescription': job,
+            'jobDescription': detailPekerjaan.isNotEmpty
+                ? detailPekerjaan
+                : job,
+            'jobdescName': job,
+            'detailPekerjaan': detailPekerjaan,
             'initialFinding': _initialFindingCtrl.text.trim().isEmpty
                 ? null
                 : _initialFindingCtrl.text.trim(),
             'targetHours': durationPerJob,
             'totalProjectHours': _isNonTechnicalJob
                 ? null
-                : () {
-                    final raw = _totalProjectHoursCtrl.text.trim();
-                    if (raw.isEmpty) return null;
-                    if (raw.contains(':')) {
-                      final parts = raw.split(':');
-                      final h = double.tryParse(parts[0]) ?? 0;
-                      final m =
-                          double.tryParse(parts.length > 1 ? parts[1] : '0') ??
-                          0;
-                      return h + m / 60.0;
-                    }
-                    return double.tryParse(raw);
-                  }(),
-            'startDate': _startDate != null ? _formatDate(_startDate!) : null,
-            'deadlineDate': _deadlineDate != null
-                ? _formatDate(_deadlineDate!)
-                : null,
+                : explicitProjectHours,
+            'startDate': _formatDate(_selectedDate),
+            'deadlineDate': deadlineDateText,
             'startTime': CountdownHelper.formatTime(currentStartTime),
             'finishTime': CountdownHelper.formatTime(currentFinishTime),
             'isOvertime': CountdownHelper.isOvertimeByTime(
@@ -3293,315 +3545,261 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
                     padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
                     children: [
                       _FormSection(
-                        title: 'Metode Input',
+                        title: 'Team & PIC',
                         child: Column(
                           children: [
-                            SwitchListTile.adaptive(
-                              value: _isNonTechnicalJob,
-                              onChanged: (v) =>
-                                  setState(() => _isNonTechnicalJob = v),
-                              title: Text(
-                                'Pekerjaan Non Teknis',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: AppColors.textPrimary,
-                                ),
-                              ),
-                              subtitle: Text(
-                                'Meeting, coaching, atau aktivitas tanpa panel',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: AppColors.textMuted,
-                                ),
-                              ),
-                              activeThumbColor: AppColors.gold,
-                              contentPadding: EdgeInsets.zero,
+                            _SearchFieldTile(
+                              label: 'Team / Divisi',
+                              value: _selectedDivision,
+                              hint: 'Pilih divisi',
+                              onTap: _session.isKdAccess
+                                  ? null
+                                  : () async {
+                                      final res =
+                                          await jobPlanMasterSearchPicker(
+                                            context,
+                                            title: 'Pilih Divisi',
+                                            items: _divisions,
+                                            labelBuilder: (m) =>
+                                                m['name']?.toString() ?? '',
+                                          );
+                                      if (res != null) {
+                                        setState(() {
+                                          _selectedDivision =
+                                              res['name']?.toString() ?? '';
+                                          _selectedEmployeeId = null;
+                                          _selectedJobs.clear();
+                                        });
+                                        _loadDivisionStaff();
+                                      }
+                                    },
                             ),
-                            if (!_isNonTechnicalJob)
-                              SwitchListTile.adaptive(
-                                value: _useManualInput,
-                                onChanged: (v) =>
-                                    setState(() => _useManualInput = v),
-                                title: Text(
-                                  'Input Nama Unit/Panel Manual',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: AppColors.textPrimary,
-                                  ),
-                                ),
-                                activeThumbColor: AppColors.gold,
-                                contentPadding: EdgeInsets.zero,
-                              ),
+                            SizedBox(height: 12),
+                            _SearchFieldTile(
+                              label: 'PIC',
+                              value: selectedEmployeeName == '-'
+                                  ? null
+                                  : selectedEmployeeName,
+                              hint: 'Pilih PIC',
+                              onTap: () async {
+                                final selected = await jobPlanEmployeePicker(
+                                  context,
+                                  _employees,
+                                );
+                                if (selected != null) {
+                                  setState(
+                                    () => _selectedEmployeeId = selected['id']
+                                        ?.toString(),
+                                  );
+                                }
+                              },
+                            ),
                           ],
                         ),
                       ),
-                      SizedBox(height: 12),
-
-                      if (_isNonTechnicalJob) ...[
-                        _FormSection(
-                          title: 'Aktivitas',
-                          child: TextField(
-                            controller: _manualJobCtrl,
-                            style: TextStyle(color: AppColors.textPrimary),
-                            decoration: InputDecoration(
-                              labelText: 'Nama Aktivitas *',
-                              hintText: 'Contoh: Meeting progres',
-                            ),
-                          ),
-                        ),
-                      ] else if (_useManualInput) ...[
-                        _FormSection(
-                          title: 'Detail Unit & Panel',
-                          child: Column(
-                            children: [
-                              _SearchFieldTile(
-                                label: 'Unit Kendaraan',
-                                value: _selectedUnit?['unit_name'],
-                                hint: 'Cari Unit',
-                                onTap: () async {
-                                  final res = await jobPlanMasterSearchPicker(
-                                    context,
-                                    title: 'Pilih Unit',
-                                    items: _units,
-                                    labelBuilder: (m) =>
-                                        m['unit_name']?.toString() ?? '',
-                                    subtitleBuilder: (m) =>
-                                        m['customer_name']?.toString() ?? '',
-                                  );
-                                  if (res != null) {
-                                    setState(() {
-                                      _selectedUnit = res;
-                                      _manualUnitCtrl.text =
-                                          res['unit_name']?.toString() ?? '';
-                                    });
-                                  }
-                                },
-                              ),
-                              SizedBox(height: 12),
-                              TextField(
-                                controller: _manualPanelCtrl,
-                                style: TextStyle(color: AppColors.textPrimary),
-                                decoration: InputDecoration(
-                                  labelText: 'Nama Panel *',
-                                  hintText: 'Contoh: Mesin',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ] else ...[
-                        _FormSection(
-                          title: 'Pilih Kendaraan & Divisi',
-                          child: Column(
-                            children: [
-                              _SearchFieldTile(
-                                label: 'Unit Kendaraan',
-                                value: _selectedUnit?['unit_name'],
-                                hint: 'Cari Unit',
-                                onTap: () async {
-                                  final res = await jobPlanMasterSearchPicker(
-                                    context,
-                                    title: 'Pilih Unit',
-                                    items: _units,
-                                    labelBuilder: (m) =>
-                                        m['unit_name']?.toString() ?? '',
-                                    subtitleBuilder: (m) =>
-                                        m['customer_name']?.toString() ?? '',
-                                  );
-                                  if (res != null) {
-                                    setState(() {
-                                      _selectedUnit = res;
-                                      _selectedPanel = null;
-                                      _selectedPanelId = null;
-                                    });
-                                  }
-                                },
-                              ),
-                              SizedBox(height: 12),
-                              _SearchFieldTile(
-                                label: 'Divisi Pelaksana',
-                                value: _selectedDivision,
-                                hint: 'Pilih Divisi',
-                                onTap: () async {
-                                  final res = await jobPlanMasterSearchPicker(
-                                    context,
-                                    title: 'Pilih Divisi',
-                                    items: _divisions,
-                                    labelBuilder: (m) =>
-                                        m['name']?.toString() ?? '',
-                                  );
-                                  if (res != null) {
-                                    setState(() {
-                                      _selectedDivision =
-                                          res['name']?.toString() ?? '';
-                                      _selectedEmployeeId = null;
-                                      _selectedJobs.clear();
-                                    });
-                                    _loadDivisionStaff();
-                                  }
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                        SizedBox(height: 16),
-                        _FormSection(
-                          title: 'Panel & Section',
-                          child: Column(
-                            children: [
-                              if (!_useFreeTextPanel)
-                                _SearchFieldTile(
-                                  label: 'Panel Master',
-                                  value: _selectedPanel,
-                                  hint: 'Pilih Panel (Opsional)',
-                                  onTap: () async {
-                                    final drop = await _repository.getDropdowns(
-                                      carId: _selectedUnit?['id']?.toString(),
-                                    );
-                                    if (!context.mounted) return;
-                                    final res = await jobPlanMasterSearchPicker(
-                                      context,
-                                      title: 'Pilih Panel',
-                                      items: drop['panels'] ?? [],
-                                      labelBuilder: (m) =>
-                                          m['name']?.toString() ?? '',
-                                      subtitleBuilder: (m) =>
-                                          m['section']?.toString() ?? '',
-                                    );
-                                    if (res != null) {
-                                      setState(() {
-                                        _selectedPanel = res['name']
-                                            ?.toString();
-                                        _selectedPanelId =
-                                            (res['id'] as num?)?.toInt() ??
-                                            int.tryParse('${res['id'] ?? ''}');
-                                      });
-                                    }
-                                  },
-                                ),
-                              CheckboxListTile.adaptive(
-                                value: _useFreeTextPanel,
-                                onChanged: (v) => setState(() {
-                                  _useFreeTextPanel = v ?? false;
-                                  _selectedPanelId = null;
-                                  if (!_useFreeTextPanel) {
-                                    _sectionNameCtrl.clear();
-                                  }
-                                }),
-                                title: Text(
-                                  'Pakai nama section/panel baru',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: AppColors.textMuted,
-                                  ),
-                                ),
-                                contentPadding: EdgeInsets.zero,
-                                dense: true,
-                                activeColor: AppColors.gold,
-                              ),
-                              if (_useFreeTextPanel)
-                                TextField(
-                                  controller: _sectionNameCtrl,
-                                  style: TextStyle(
-                                    color: AppColors.textPrimary,
-                                  ),
-                                  decoration: InputDecoration(
-                                    labelText: 'Nama Section/Panel Baru *',
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
-
                       SizedBox(height: 16),
-
                       _FormSection(
-                        title: 'Detail Pekerjaan',
+                        title: 'Unit & Area Kerja',
                         child: Column(
                           children: [
-                            if (_useManualInput)
-                              TextField(
-                                controller: _manualJobCtrl,
-                                style: TextStyle(color: AppColors.textPrimary),
-                                decoration: InputDecoration(
-                                  labelText: 'Nama Pekerjaan *',
-                                  hintText: 'Contoh: Turunkan Mesin',
-                                ),
-                              )
-                            else
-                              _SearchFieldTile(
-                                label: 'Pekerjaan',
-                                value: _selectedJobs.isEmpty
-                                    ? null
-                                    : _selectedJobs.length == 1
-                                    ? _selectedJobs.first
-                                    : '${_selectedJobs.length} job dipilih',
-                                hint: 'Pilih Pekerjaan',
-                                onTap: () async {
-                                  if (_selectedDivision.trim().isEmpty) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          'Pilih divisi dulu sebelum memilih jobdesc.',
-                                        ),
-                                      ),
-                                    );
-                                    return;
-                                  }
-
-                                  final names =
-                                      await JobPlanJobTypeHelper.loadAdditionalJobTypeNames(
-                                        divisionId: _selectedDivision,
-                                        loadDropdowns:
-                                            _repository.getAdditionalDropdowns,
-                                      );
-                                  if (!context.mounted) return;
-                                  if (names.isEmpty) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          'Master jobdesc untuk divisi $_selectedDivision belum tersedia.',
-                                        ),
-                                      ),
-                                    );
-                                    return;
-                                  }
-                                  if (!context.mounted) return;
-                                  final selectedJobs =
-                                      await jobPlanMultiJobPicker(
-                                        context,
-                                        title: 'Pilih Banyak Pekerjaan',
-                                        items: names,
-                                        initialSelection: _selectedJobs,
-                                      );
-                                  if (selectedJobs != null) {
-                                    setState(() {
-                                      _selectedJobs.clear();
-                                      _selectedJobs.addAll(selectedJobs);
-                                    });
-                                  }
-                                },
-                              ),
+                            _SearchFieldTile(
+                              label: 'Unit',
+                              value: _selectedUnit?['unit_name'],
+                              hint: 'Cari unit',
+                              onTap: () async {
+                                final res = await jobPlanMasterSearchPicker(
+                                  context,
+                                  title: 'Pilih Unit',
+                                  items: _units,
+                                  labelBuilder: (m) =>
+                                      m['unit_name']?.toString() ?? '',
+                                  subtitleBuilder: (m) =>
+                                      m['customer_name']?.toString() ?? '',
+                                );
+                                if (res != null) {
+                                  setState(() {
+                                    _selectedUnit = res;
+                                    _manualUnitCtrl.text =
+                                        res['unit_name']?.toString() ?? '';
+                                    _selectedComponent = null;
+                                    _selectedPanel = null;
+                                    _selectedPart = null;
+                                    _selectedPanelId = null;
+                                    _unitPanels = [];
+                                  });
+                                  await _loadPanelsForUnit(
+                                    res['id']?.toString() ?? '',
+                                  );
+                                }
+                              },
+                            ),
                             SizedBox(height: 12),
-                            DropdownButtonFormField<String>(
-                              initialValue: _selectedCategory,
-                              isExpanded: true,
-                              dropdownColor: AppColors.surfaceCard,
+                            _SearchFieldTile(
+                              label: 'Component',
+                              value: _selectedComponent,
+                              hint: _selectedUnit == null
+                                  ? 'Pilih unit dulu'
+                                  : 'Cari component',
+                              onTap: _selectedUnit == null
+                                  ? null
+                                  : () async {
+                                      final res =
+                                          await jobPlanMasterSearchPicker(
+                                            context,
+                                            title: 'Pilih Component',
+                                            items: _componentOptions,
+                                            labelBuilder: (m) =>
+                                                m['_label']?.toString() ?? '',
+                                          );
+                                      if (res != null) {
+                                        setState(() {
+                                          _selectedComponent = res['_label']
+                                              ?.toString();
+                                          _selectedPanel = null;
+                                          _selectedPart = null;
+                                          _selectedPanelId = null;
+                                        });
+                                      }
+                                    },
+                            ),
+                            SizedBox(height: 12),
+                            _SearchFieldTile(
+                              label: 'Panel',
+                              value: _selectedPanel,
+                              hint: _selectedUnit == null
+                                  ? 'Pilih unit dulu'
+                                  : 'Cari panel',
+                              onTap: _selectedUnit == null
+                                  ? null
+                                  : () async {
+                                      final res =
+                                          await jobPlanMasterSearchPicker(
+                                            context,
+                                            title: 'Pilih Panel',
+                                            items: _panelOptions,
+                                            labelBuilder: (m) =>
+                                                m['_label']?.toString() ?? '',
+                                            subtitleBuilder: (m) =>
+                                                _componentDisplayName(m),
+                                          );
+                                      if (res != null) {
+                                        final panelName =
+                                            res['_label']?.toString() ?? '';
+                                        final partCandidates = _unitPanels
+                                            .where(
+                                              (item) =>
+                                                  _panelDisplayName(
+                                                    item,
+                                                  ).toUpperCase() ==
+                                                  panelName.toUpperCase(),
+                                            )
+                                            .toList();
+                                        setState(() {
+                                          _selectedPanel = panelName;
+                                          _selectedPart = null;
+                                          _selectedPanelId =
+                                              partCandidates.length == 1
+                                              ? ((partCandidates.first['id']
+                                                            as num?)
+                                                        ?.toInt() ??
+                                                    int.tryParse(
+                                                      '${partCandidates.first['id'] ?? ''}',
+                                                    ))
+                                              : null;
+                                        });
+                                      }
+                                    },
+                            ),
+                            SizedBox(height: 12),
+                            _SearchFieldTile(
+                              label: 'Part / Item',
+                              value: _selectedPart,
+                              hint: _selectedPanel == null
+                                  ? 'Pilih panel dulu'
+                                  : 'Cari part',
+                              onTap: _selectedPanel == null
+                                  ? null
+                                  : () async {
+                                      final res =
+                                          await jobPlanMasterSearchPicker(
+                                            context,
+                                            title: 'Pilih Part / Item',
+                                            items: _partOptions,
+                                            labelBuilder: (m) =>
+                                                m['_label']?.toString() ?? '',
+                                            subtitleBuilder: (m) =>
+                                                _panelDisplayName(m),
+                                          );
+                                      if (res != null) {
+                                        setState(() {
+                                          _selectedPart = res['_label']
+                                              ?.toString();
+                                          _selectedPanelId =
+                                              (res['id'] as num?)?.toInt() ??
+                                              int.tryParse(
+                                                '${res['id'] ?? ''}',
+                                              );
+                                        });
+                                      }
+                                    },
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(height: 16),
+                      _FormSection(
+                        title: 'Pekerjaan',
+                        child: Column(
+                          children: [
+                            _SearchFieldTile(
+                              label: 'Jobdesc',
+                              value: _selectedJobs.isEmpty
+                                  ? null
+                                  : _selectedJobs.length == 1
+                                  ? _selectedJobs.first
+                                  : '${_selectedJobs.length} jobdesc dipilih',
+                              hint: 'Pilih atau ketik jobdesc',
+                              onTap: () async {
+                                if (_selectedDivision.trim().isEmpty) {
+                                  AppNotification.showWarning(
+                                    context,
+                                    'Pilih divisi dulu sebelum memilih jobdesc.',
+                                  );
+                                  return;
+                                }
+
+                                final names =
+                                    await JobPlanJobTypeHelper.loadAdditionalJobTypeNames(
+                                      divisionId: _selectedDivision,
+                                      loadDropdowns:
+                                          _repository.getAdditionalDropdowns,
+                                    );
+                                if (!context.mounted) return;
+                                final selectedJobs =
+                                    await jobPlanMultiJobPicker(
+                                      context,
+                                      title: 'Pilih Jobdesc',
+                                      items: names,
+                                      initialSelection: _selectedJobs,
+                                    );
+                                if (selectedJobs != null) {
+                                  setState(() {
+                                    _selectedJobs.clear();
+                                    _selectedJobs.addAll(selectedJobs);
+                                  });
+                                }
+                              },
+                            ),
+                            SizedBox(height: 12),
+                            TextField(
+                              controller: _jobDetailCtrl,
+                              minLines: 2,
+                              maxLines: 4,
                               style: TextStyle(color: AppColors.textPrimary),
                               decoration: InputDecoration(
-                                labelText: 'Kategori Pekerjaan *',
+                                labelText: 'Detail Pekerjaan *',
+                                hintText: 'Contoh: repair list bawah pintu',
                               ),
-                              items: _panelCategories
-                                  .map(
-                                    (c) => DropdownMenuItem(
-                                      value: c,
-                                      child: Text(c),
-                                    ),
-                                  )
-                                  .toList(),
-                              onChanged: (v) =>
-                                  setState(() => _selectedCategory = v),
                             ),
                             SizedBox(height: 12),
                             TextField(
@@ -3618,35 +3816,13 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
                           ],
                         ),
                       ),
-
                       SizedBox(height: 16),
-
                       _FormSection(
-                        title: 'Pelaksana',
+                        title: 'Target & Jadwal',
                         child: Column(
                           children: [
-                            _SearchFieldTile(
-                              label: 'Pelaksana',
-                              value: selectedEmployeeName == '-'
-                                  ? null
-                                  : selectedEmployeeName,
-                              hint: 'Pilih Pelaksana',
-                              onTap: () async {
-                                final selected = await jobPlanEmployeePicker(
-                                  context,
-                                  _employees,
-                                );
-                                if (selected != null) {
-                                  setState(
-                                    () => _selectedEmployeeId = selected['id']
-                                        ?.toString(),
-                                  );
-                                }
-                              },
-                            ),
-                            SizedBox(height: 12),
                             DurationInput(
-                              labelText: 'Target Jam Pengerjaan',
+                              labelText: 'Target Awal',
                               initialHours: TimeParser.parseHHmmToDecimal(
                                 _hoursCtrl.text,
                               ),
@@ -3662,131 +3838,7 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
                                 });
                               },
                             ),
-                            SizedBox(height: 8),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: OutlinedButton(
-                                onPressed: _applyStandardWorkday,
-                                child: Text('Set jam kerja normal 8 jam'),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(height: 16),
-                      // ── Total Project Hours + Timeline ──────────────────
-                      if (!_isNonTechnicalJob)
-                        _FormSection(
-                          title: 'Target Proyek',
-                          child: Column(
-                            children: [
-                              TextField(
-                                controller: _totalProjectHoursCtrl,
-                                keyboardType: TextInputType.numberWithOptions(
-                                  decimal: false,
-                                ),
-                                inputFormatters: [TotalProjectHoursFormatter()],
-                                style: TextStyle(color: AppColors.textPrimary),
-                                decoration: InputDecoration(
-                                  labelText: 'Total Target Proyek (000:00)',
-                                  hintText: 'Contoh: 180:00',
-                                ),
-                              ),
-                              SizedBox(height: 12),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: ListTile(
-                                      contentPadding: EdgeInsets.zero,
-                                      title: Text(
-                                        'Tanggal Mulai Proyek',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: AppColors.textPrimary,
-                                        ),
-                                      ),
-                                      subtitle: Text(
-                                        _startDate != null
-                                            ? _formatDate(_startDate!)
-                                            : 'Sama dg tgl pengerjaan',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: AppColors.textMuted,
-                                        ),
-                                      ),
-                                      trailing: Icon(
-                                        Icons.play_circle_outline_rounded,
-                                        color: AppColors.gold,
-                                        size: 18,
-                                      ),
-                                      onTap: () async {
-                                        final picked = await showDatePicker(
-                                          context: context,
-                                          initialDate:
-                                              _startDate ?? _selectedDate,
-                                          firstDate: DateTime(2024),
-                                          lastDate: DateTime(2030),
-                                        );
-                                        if (picked != null) {
-                                          setState(() => _startDate = picked);
-                                        }
-                                      },
-                                    ),
-                                  ),
-                                  SizedBox(width: 8),
-                                  Expanded(
-                                    child: ListTile(
-                                      contentPadding: EdgeInsets.zero,
-                                      title: Text(
-                                        'Deadline Proyek',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: AppColors.textPrimary,
-                                        ),
-                                      ),
-                                      subtitle: Text(
-                                        _deadlineDate != null
-                                            ? _formatDate(_deadlineDate!)
-                                            : 'Tidak ditentukan',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: AppColors.textMuted,
-                                        ),
-                                      ),
-                                      trailing: Icon(
-                                        Icons.flag_rounded,
-                                        color: AppColors.gold,
-                                        size: 18,
-                                      ),
-                                      onTap: () async {
-                                        final picked = await showDatePicker(
-                                          context: context,
-                                          initialDate:
-                                              _deadlineDate ??
-                                              _selectedDate.add(
-                                                Duration(days: 7),
-                                              ),
-                                          firstDate: DateTime(2024),
-                                          lastDate: DateTime(2030),
-                                        );
-                                        if (picked != null) {
-                                          setState(
-                                            () => _deadlineDate = picked,
-                                          );
-                                        }
-                                      },
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      SizedBox(height: 16),
-                      _FormSection(
-                        title: 'Jadwal Harian',
-                        child: Column(
-                          children: [
+                            SizedBox(height: 12),
                             ListTile(
                               contentPadding: EdgeInsets.zero,
                               title: Text(
@@ -3832,6 +3884,35 @@ class _AdditionalPlanFormPageState extends State<_AdditionalPlanFormPage> {
                                           date: _selectedDate,
                                         );
                                   });
+                                }
+                              },
+                            ),
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                'Deadline',
+                                style: TextStyle(color: AppColors.textPrimary),
+                              ),
+                              subtitle: Text(
+                                _deadlineDate != null
+                                    ? _formatDate(_deadlineDate!)
+                                    : 'Opsional',
+                                style: TextStyle(color: AppColors.textMuted),
+                              ),
+                              trailing: Icon(
+                                Icons.flag_rounded,
+                                color: AppColors.gold,
+                                size: 18,
+                              ),
+                              onTap: () async {
+                                final picked = await showDatePicker(
+                                  context: context,
+                                  initialDate: _deadlineDate ?? _selectedDate,
+                                  firstDate: DateTime(2025),
+                                  lastDate: DateTime(2030),
+                                );
+                                if (picked != null) {
+                                  setState(() => _deadlineDate = picked);
                                 }
                               },
                             ),
@@ -4246,6 +4327,10 @@ class _SourcePlanFormPageState extends State<_SourcePlanFormPage> {
 
     setState(() => _isSaving = true);
     final sourceNote = _noteCtrl.text.trim();
+    final deadlineDateText = _calculateJobPlanDeadlineDate(
+      _selectedDate,
+      targetHours,
+    );
 
     try {
       final session = sl<SessionManager>();
@@ -4284,6 +4369,8 @@ class _SourcePlanFormPageState extends State<_SourcePlanFormPage> {
             ? _jobdescCtrl.text.trim()
             : widget.seed.description,
         'targetHours': targetHours,
+        'startDate': _formatDate(_selectedDate),
+        'deadlineDate': deadlineDateText,
         'startTime': CountdownHelper.formatTime(_startTime),
         'finishTime': CountdownHelper.formatTime(_finishTime),
         'isOvertime': _isOvertime,
@@ -4848,7 +4935,7 @@ class _SearchFieldTile extends StatelessWidget {
   final String label;
   final String? value;
   final String hint;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -4877,7 +4964,9 @@ class _SearchFieldTile extends StatelessWidget {
                     value ?? hint,
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
-                      color: value != null
+                      color: onTap == null
+                          ? AppColors.textDisabled
+                          : value != null
                           ? AppColors.textPrimary
                           : AppColors.textDisabled,
                     ),
@@ -4893,7 +4982,7 @@ class _SearchFieldTile extends StatelessWidget {
   }
 }
 
-/// Tab Approval lama: tanggal -> unit -> divisi -> rencana.
+/// Approval tab: semua rencana harian dengan multi-filter lokal.
 class _ApprovalTab extends StatefulWidget {
   const _ApprovalTab({
     required this.onPlanTap,
@@ -4918,22 +5007,40 @@ class _ApprovalTabState extends State<_ApprovalTab> {
 
   bool _isLoading = false;
   bool _isBulkApproving = false;
-  Map<String, dynamic>? _selUnit;
-  Map<String, dynamic>? _selDivision;
-  List<Map<String, dynamic>> _unitItems = [];
-  List<Map<String, dynamic>> _divisionItems = [];
   List<JobPlan> _planItems = [];
+  Map<String, String> _unitNamesById = {};
+  Map<String, String> _divisionNamesById = {};
   Map<String, String> _employeeNamesById = {};
+  final Set<String> _unitFilters = {};
+  final Set<String> _divisionFilters = {};
+  final Set<String> _picFilters = {};
   final Set<String> _selectedIds = {};
-
-  int get _level {
-    if (_selUnit == null) return 0;
-    if (_selDivision == null) return 1;
-    return 2;
-  }
 
   String get _dateStr =>
       '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
+
+  List<JobPlan> get _filteredPlans {
+    return _planItems.where((plan) {
+      if (_unitFilters.isNotEmpty &&
+          !_unitFilters.contains(_planUnitFilterValue(plan))) {
+        return false;
+      }
+      if (_divisionFilters.isNotEmpty &&
+          !_divisionFilters.contains(_planDivisionFilterValue(plan))) {
+        return false;
+      }
+      if (_picFilters.isNotEmpty &&
+          !_picFilters.contains(_planPicFilterValue(plan))) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  bool get _hasActiveFilters =>
+      _unitFilters.isNotEmpty ||
+      _divisionFilters.isNotEmpty ||
+      _picFilters.isNotEmpty;
 
   @override
   void initState() {
@@ -4941,54 +5048,20 @@ class _ApprovalTabState extends State<_ApprovalTab> {
     _repo = sl<JobPlanRepository>();
     _session = sl<SessionManager>();
     _date = widget.initialDate ?? DateTime.now();
-    widget.refreshNotifier.addListener(_fetchCurrentLevel);
-    _fetchCurrentLevel();
+    widget.refreshNotifier.addListener(_fetchPlans);
+    _fetchPlans();
   }
 
   @override
   void dispose() {
-    widget.refreshNotifier.removeListener(_fetchCurrentLevel);
+    widget.refreshNotifier.removeListener(_fetchPlans);
     super.dispose();
   }
 
-  Future<void> _fetchCurrentLevel() async {
+  Future<void> _fetchPlans() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
-    if (_level < 2) {
-      final result = await _repo.getApprovalRaw(
-        unitId: _selUnit?['id']?.toString() ?? _selUnit?['unitId']?.toString(),
-        taskDate: _dateStr,
-      );
-      if (!mounted) return;
-      result.fold(
-        (failure) {
-          setState(() => _isLoading = false);
-          AppNotification.showError(
-            context,
-            friendlyMessage(failure, fallback: 'Gagal memuat data'),
-          );
-        },
-        (raw) {
-          final items = (raw['items'] as List<dynamic>? ?? [])
-              .whereType<Map<String, dynamic>>()
-              .toList();
-          setState(() {
-            _isLoading = false;
-            if (_level == 0) _unitItems = items;
-            if (_level == 1) _divisionItems = items;
-          });
-        },
-      );
-      return;
-    }
-
-    final result = await _repo.getApprovalQueue(
-      unitId: _selUnit?['id']?.toString() ?? _selUnit?['unitId']?.toString(),
-      divisionId:
-          _selDivision?['id']?.toString() ??
-          _selDivision?['divisionId']?.toString(),
-      taskDate: _dateStr,
-    );
+    final result = await _repo.getApprovalQueue(taskDate: _dateStr, limit: 500);
     if (!mounted) return;
     await result.fold(
       (failure) async {
@@ -4999,58 +5072,69 @@ class _ApprovalTabState extends State<_ApprovalTab> {
         );
       },
       (plans) async {
-        final employeeNames = await _loadApprovalEmployeeNames();
+        final lookups = await _loadApprovalLookups();
         if (!mounted) return;
         setState(() {
-          _employeeNamesById = employeeNames;
+          _unitNamesById = lookups.units;
+          _divisionNamesById = lookups.divisions;
+          _employeeNamesById = lookups.employees;
           _planItems = plans.map(_hydrateApprovalPlan).toList();
+          _selectedIds.removeWhere(
+            (id) => !_planItems.any((plan) => plan.planId == id),
+          );
           _isLoading = false;
         });
       },
     );
   }
 
-  Future<Map<String, String>> _loadApprovalEmployeeNames() async {
+  Future<_ApprovalLookupMaps> _loadApprovalLookups() async {
     try {
-      final options = await _repo.getOptions(
-        unitId: _selUnit?['id']?.toString() ?? _selUnit?['unitId']?.toString(),
-        divisionId:
-            _selDivision?['id']?.toString() ??
-            _selDivision?['divisionId']?.toString(),
+      final options = await _repo.getOptions();
+      return _ApprovalLookupMaps(
+        units: {
+          for (final unit in options.units)
+            if (unit.id.trim().isNotEmpty && unit.label.trim().isNotEmpty)
+              unit.id.trim(): unit.label.trim(),
+        },
+        divisions: {
+          for (final division in options.divisions)
+            if (division.id.trim().isNotEmpty &&
+                division.label.trim().isNotEmpty)
+              division.id.trim(): division.label.trim(),
+        },
+        employees: {
+          for (final employee in options.employees)
+            if (employee.id.trim().isNotEmpty &&
+                employee.label.trim().isNotEmpty)
+              employee.id.trim(): employee.label.trim(),
+        },
       );
-      return {
-        for (final employee in options.employees)
-          if (employee.id.trim().isNotEmpty && employee.label.trim().isNotEmpty)
-            employee.id.trim(): employee.label.trim(),
-      };
     } catch (_) {
-      return const {};
+      return const _ApprovalLookupMaps();
     }
   }
 
   JobPlan _hydrateApprovalPlan(JobPlan plan) {
-    final unitName = _pickJobPlanText([plan.unitName, _unitName(_selUnit)]);
-    final parentDivisionName = _divisionName(_selDivision);
+    final unitLookupId = _pickJobPlanText([plan.unitId, plan.carId]);
+    final unitName = _pickJobPlanText([
+      plan.unitName,
+      _unitNamesById[unitLookupId],
+    ]);
     final planDivisionName = _pickJobPlanText([plan.assignedDivision]);
     final divisionName = _isTechnicalDivisionLabel(planDivisionName)
-        ? parentDivisionName
+        ? _pickJobPlanText([
+            _divisionNamesById[_pickJobPlanText([plan.divisionId])],
+            _sessionDivisionLabel(_session),
+          ])
         : planDivisionName;
     final employeeName = _employeeNamesById[plan.resolvedEmployeeId.trim()];
     final assignedTo = _pickJobPlanText([
       employeeName,
       if (!_isEmployeeIdLabel(plan.assignedTo)) plan.assignedTo,
     ]);
-    final unitId = _pickJobPlanText([
-      plan.unitId,
-      plan.carId,
-      _selUnit?['unitId'],
-      _selUnit?['id'],
-    ]);
-    final divisionId = _pickJobPlanText([
-      plan.divisionId,
-      _selDivision?['divisionId'],
-      _selDivision?['id'],
-    ]);
+    final unitId = _pickJobPlanText([plan.unitId, plan.carId]);
+    final divisionId = _pickJobPlanText([plan.divisionId]);
     return plan.copyWith(
       unitName: unitName.isEmpty ? null : unitName,
       assignedDivision: divisionName.isEmpty ? null : divisionName,
@@ -5061,32 +5145,25 @@ class _ApprovalTabState extends State<_ApprovalTab> {
     );
   }
 
-  void _goBack() {
-    setState(() {
-      _selectedIds.clear();
-      if (_level == 2) {
-        _selDivision = null;
-        _divisionItems = [];
-        _planItems = [];
-      } else if (_level == 1) {
-        _selUnit = null;
-        _unitItems = [];
-      }
-    });
-    _fetchCurrentLevel();
-  }
-
   Future<void> _processBulkApproval() async {
     if (_selectedIds.isEmpty) return;
     setState(() => _isBulkApproving = true);
     var ok = 0;
     final failed = <String>[];
-    for (final id in _selectedIds) {
-      final result = await _repo.approvePlan(
-        planId: id,
-        userId: _session.employeeId ?? '',
-      );
-      result.fold((_) => failed.add(id), (_) => ok++);
+    final selectedPlans = _planItems
+        .where((plan) => _selectedIds.contains(plan.planId))
+        .toList();
+    for (final plan in selectedPlans) {
+      try {
+        await _approveJobPlanForReview(
+          repository: _repo,
+          session: _session,
+          plan: plan,
+        );
+        ok++;
+      } catch (_) {
+        failed.add(plan.planId);
+      }
     }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -5106,6 +5183,233 @@ class _ApprovalTabState extends State<_ApprovalTab> {
     widget.onRefresh();
   }
 
+  String _planUnitLabel(JobPlan plan) =>
+      _humanizeJobPlanLabel(plan.unitName, 'Unit belum tersedia');
+
+  String _planDivisionLabel(JobPlan plan) =>
+      _humanizeJobPlanLabel(plan.assignedDivision, 'Divisi belum tersedia');
+
+  String _planPicLabel(JobPlan plan) => _jobPlanPersonLabel([
+    plan.employeeName,
+    plan.assignedTo,
+    plan.assignedUserId,
+  ], 'PIC belum tersedia');
+
+  String _planUnitFilterValue(JobPlan plan) =>
+      _planUnitLabel(plan).toUpperCase();
+
+  String _planDivisionFilterValue(JobPlan plan) =>
+      _planDivisionLabel(plan).toUpperCase();
+
+  String _planPicFilterValue(JobPlan plan) => _planPicLabel(plan).toUpperCase();
+
+  List<_ApprovalFilterOption> _filterOptions({
+    required String Function(JobPlan) valueOf,
+    required String Function(JobPlan) labelOf,
+  }) {
+    final byValue = <String, _ApprovalFilterOption>{};
+    for (final plan in _planItems) {
+      final value = valueOf(plan);
+      final label = labelOf(plan);
+      if (value.trim().isEmpty || label.trim().isEmpty) continue;
+      final existing = byValue[value];
+      byValue[value] = _ApprovalFilterOption(
+        value: value,
+        label: label,
+        count: (existing?.count ?? 0) + 1,
+      );
+    }
+    final items = byValue.values.toList()
+      ..sort((a, b) => a.label.compareTo(b.label));
+    return items;
+  }
+
+  Future<void> _openFilterSheet({
+    required String title,
+    required Set<String> selectedValues,
+    required List<_ApprovalFilterOption> options,
+    required ValueChanged<Set<String>> onApply,
+  }) async {
+    final draft = Set<String>.from(selectedValues);
+    var query = '';
+    final result = await showModalBottomSheet<Set<String>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfaceCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final filtered = options
+                .where((item) => item.label.toLowerCase().contains(query))
+                .toList();
+            return AnimatedPadding(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(ctx).viewInsets.bottom,
+              ),
+              child: SafeArea(
+                child: FractionallySizedBox(
+                  heightFactor: 0.78,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(18, 16, 18, 18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                title,
+                                style: TextStyle(
+                                  color: AppColors.textPrimary,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              icon: Icon(
+                                Icons.close_rounded,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                        SizedBox(height: 10),
+                        TextField(
+                          onChanged: (value) {
+                            setSheetState(() {
+                              query = value.trim().toLowerCase();
+                            });
+                          },
+                          style: TextStyle(color: AppColors.textPrimary),
+                          decoration: InputDecoration(
+                            hintText: 'Cari ${title.toLowerCase()}',
+                            hintStyle: TextStyle(color: AppColors.textMuted),
+                            prefixIcon: Icon(
+                              Icons.search_rounded,
+                              color: AppColors.textMuted,
+                            ),
+                            filled: true,
+                            fillColor: AppColors.surfaceInput,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: AppColors.border),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: AppColors.border),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide(color: AppColors.gold),
+                            ),
+                          ),
+                        ),
+                        SizedBox(height: 10),
+                        Expanded(
+                          child: filtered.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    'Tidak ada pilihan.',
+                                    style: TextStyle(
+                                      color: AppColors.textMuted,
+                                    ),
+                                  ),
+                                )
+                              : ListView.builder(
+                                  itemCount: filtered.length,
+                                  itemBuilder: (_, index) {
+                                    final item = filtered[index];
+                                    final checked = draft.contains(item.value);
+                                    return CheckboxListTile(
+                                      value: checked,
+                                      activeColor: AppColors.gold,
+                                      checkColor: AppColors.background,
+                                      contentPadding: EdgeInsets.zero,
+                                      title: Text(
+                                        item.label,
+                                        style: TextStyle(
+                                          color: AppColors.textPrimary,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      subtitle: Text(
+                                        '${item.count} rencana',
+                                        style: TextStyle(
+                                          color: AppColors.textMuted,
+                                        ),
+                                      ),
+                                      onChanged: (value) {
+                                        setSheetState(() {
+                                          if (value == true) {
+                                            draft.add(item.value);
+                                          } else {
+                                            draft.remove(item.value);
+                                          }
+                                        });
+                                      },
+                                    );
+                                  },
+                                ),
+                        ),
+                        SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton(
+                                onPressed: () => Navigator.pop(ctx, <String>{}),
+                                child: Text('Reset'),
+                              ),
+                            ),
+                            SizedBox(width: 12),
+                            Expanded(
+                              child: FilledButton(
+                                onPressed: () => Navigator.pop(ctx, draft),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppColors.gold,
+                                  foregroundColor: AppColors.background,
+                                ),
+                                child: Text('Terapkan'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      onApply(result);
+      _selectedIds.removeWhere(
+        (id) => !_filteredPlans.any((plan) => plan.planId == id),
+      );
+    });
+  }
+
+  void _clearFilters() {
+    setState(() {
+      _unitFilters.clear();
+      _divisionFilters.clear();
+      _picFilters.clear();
+      _selectedIds.removeWhere(
+        (id) => !_filteredPlans.any((plan) => plan.planId == id),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -5121,46 +5425,65 @@ class _ApprovalTabState extends State<_ApprovalTab> {
                   onDateChanged: (date) {
                     setState(() {
                       _date = date;
-                      _selUnit = null;
-                      _selDivision = null;
-                      _unitItems = [];
-                      _divisionItems = [];
                       _planItems = [];
+                      _unitFilters.clear();
+                      _divisionFilters.clear();
+                      _picFilters.clear();
                       _selectedIds.clear();
                     });
-                    _fetchCurrentLevel();
+                    _fetchPlans();
                   },
                 ),
               ),
-              if (_level > 0)
-                Padding(
-                  padding: EdgeInsets.fromLTRB(8, 0, 16, 8),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        icon: Icon(
-                          Icons.arrow_back_ios_rounded,
-                          size: 16,
-                          color: AppColors.gold,
-                        ),
-                        onPressed: _goBack,
-                      ),
-                      Expanded(
-                        child: Text(
-                          _level == 1
-                              ? _unitName(_selUnit)
-                              : '${_unitName(_selUnit)} › ${_divisionName(_selDivision)}',
-                          style: TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
+              Padding(
+                padding: EdgeInsets.fromLTRB(16, 4, 16, 10),
+                child: _ApprovalFilterBar(
+                  unitCount: _unitFilters.length,
+                  divisionCount: _divisionFilters.length,
+                  picCount: _picFilters.length,
+                  hasActiveFilters: _hasActiveFilters,
+                  onUnitTap: () => _openFilterSheet(
+                    title: 'Unit',
+                    selectedValues: _unitFilters,
+                    options: _filterOptions(
+                      valueOf: _planUnitFilterValue,
+                      labelOf: _planUnitLabel,
+                    ),
+                    onApply: (values) {
+                      _unitFilters
+                        ..clear()
+                        ..addAll(values);
+                    },
                   ),
+                  onDivisionTap: () => _openFilterSheet(
+                    title: 'Divisi',
+                    selectedValues: _divisionFilters,
+                    options: _filterOptions(
+                      valueOf: _planDivisionFilterValue,
+                      labelOf: _planDivisionLabel,
+                    ),
+                    onApply: (values) {
+                      _divisionFilters
+                        ..clear()
+                        ..addAll(values);
+                    },
+                  ),
+                  onPicTap: () => _openFilterSheet(
+                    title: 'PIC',
+                    selectedValues: _picFilters,
+                    options: _filterOptions(
+                      valueOf: _planPicFilterValue,
+                      labelOf: _planPicLabel,
+                    ),
+                    onApply: (values) {
+                      _picFilters
+                        ..clear()
+                        ..addAll(values);
+                    },
+                  ),
+                  onReset: _clearFilters,
                 ),
+              ),
               Divider(height: 1, color: AppColors.border),
             ],
           ),
@@ -5168,13 +5491,9 @@ class _ApprovalTabState extends State<_ApprovalTab> {
         Expanded(
           child: _isLoading
               ? Center(child: CircularProgressIndicator(color: AppColors.gold))
-              : _level == 0
-              ? _buildUnitList()
-              : _level == 1
-              ? _buildDivisionList()
               : _buildPlanList(),
         ),
-        if (_level == 2 && _selectedIds.isNotEmpty)
+        if (_selectedIds.isNotEmpty)
           _BulkApproveBar(
             selectedCount: _selectedIds.length,
             isLoading: _isBulkApproving,
@@ -5184,65 +5503,15 @@ class _ApprovalTabState extends State<_ApprovalTab> {
     );
   }
 
-  Widget _buildUnitList() {
-    if (_unitItems.isEmpty) return _emptyList('Tidak ada unit dengan antrian.');
-    return RefreshIndicator(
-      onRefresh: _fetchCurrentLevel,
-      child: ListView.builder(
-        padding: EdgeInsets.all(16),
-        itemCount: _unitItems.length,
-        itemBuilder: (_, index) {
-          final unit = _unitItems[index];
-          return _NavDrillCard(
-            title: _unitName(unit),
-            subtitle: 'Ketuk untuk lihat rencana',
-            icon: Icons.directions_car_rounded,
-            onTap: () {
-              setState(() {
-                _selUnit = unit;
-                _unitItems = [];
-                _selectedIds.clear();
-              });
-              _fetchCurrentLevel();
-            },
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildDivisionList() {
-    if (_divisionItems.isEmpty) {
-      return _emptyList('Tidak ada antrian approval.');
-    }
-    return RefreshIndicator(
-      onRefresh: _fetchCurrentLevel,
-      child: ListView.builder(
-        padding: EdgeInsets.all(16),
-        itemCount: _divisionItems.length,
-        itemBuilder: (_, index) {
-          final division = _divisionItems[index];
-          return _NavDrillCard(
-            title: _divisionName(division),
-            subtitle: 'Ketuk untuk lihat unit',
-            icon: Icons.business_rounded,
-            onTap: () {
-              setState(() {
-                _selDivision = division;
-                _divisionItems = [];
-                _selectedIds.clear();
-              });
-              _fetchCurrentLevel();
-            },
-          );
-        },
-      ),
-    );
-  }
-
   Widget _buildPlanList() {
-    if (_planItems.isEmpty) return _emptyList('Tidak ada rencana.');
-    final reviewable = _planItems
+    final plans = _filteredPlans;
+    if (_planItems.isEmpty) {
+      return _emptyList('Belum ada rencana yang perlu disetujui.');
+    }
+    if (plans.isEmpty) {
+      return _emptyList('Tidak ada rencana yang cocok dengan filter.');
+    }
+    final reviewable = plans
         .where((plan) => _canReviewApprovalStatus(_session, plan.status))
         .toList();
     final allSelected =
@@ -5257,7 +5526,9 @@ class _ApprovalTabState extends State<_ApprovalTab> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  '${_planItems.length} rencana',
+                  _hasActiveFilters
+                      ? '${plans.length} dari ${_planItems.length} rencana'
+                      : '${plans.length} rencana',
                   style: TextStyle(fontSize: 12, color: AppColors.textMuted),
                 ),
                 TextButton(
@@ -5280,12 +5551,12 @@ class _ApprovalTabState extends State<_ApprovalTab> {
           ),
         Expanded(
           child: RefreshIndicator(
-            onRefresh: _fetchCurrentLevel,
+            onRefresh: _fetchPlans,
             child: ListView.builder(
               padding: EdgeInsets.fromLTRB(16, 4, 16, 80),
-              itemCount: _planItems.length,
+              itemCount: plans.length,
               itemBuilder: (_, index) {
-                final plan = _hydrateApprovalPlan(_planItems[index]);
+                final plan = plans[index];
                 final canSelect = _canReviewApprovalStatus(
                   _session,
                   plan.status,
@@ -5296,7 +5567,7 @@ class _ApprovalTabState extends State<_ApprovalTab> {
                   isSelected: _selectedIds.contains(plan.planId),
                   onTap: () async {
                     await widget.onPlanTap(plan);
-                    _fetchCurrentLevel();
+                    _fetchPlans();
                   },
                   onSelectionChanged: canSelect
                       ? (selected) => setState(() {
@@ -5318,7 +5589,7 @@ class _ApprovalTabState extends State<_ApprovalTab> {
 
   Widget _emptyList(String text) {
     return RefreshIndicator(
-      onRefresh: _fetchCurrentLevel,
+      onRefresh: _fetchPlans,
       child: ListView(
         children: [
           SizedBox(height: 100),
@@ -5327,83 +5598,162 @@ class _ApprovalTabState extends State<_ApprovalTab> {
       ),
     );
   }
+}
 
-  String _unitName(Map<String, dynamic>? unit) => _humanizeJobPlanLabel(
-    unit?['name'] ?? unit?['unitName'] ?? unit?['unit_name'],
-  );
+class _ApprovalLookupMaps {
+  const _ApprovalLookupMaps({
+    this.units = const {},
+    this.divisions = const {},
+    this.employees = const {},
+  });
 
-  String _divisionName(Map<String, dynamic>? division) {
-    final id = _pickJobPlanText([division?['id'], division?['divisionId']]);
-    final sessionDivisionId = _session.divisionId?.toString();
-    final sessionDivisionName = _sessionDivisionLabel(_session);
-    final raw = _pickJobPlanText([
-      division?['name'],
-      division?['divisionName'],
-      if (id == sessionDivisionId) sessionDivisionName,
-    ]);
-    if (raw.isEmpty) {
-      return sessionDivisionName.isNotEmpty ? sessionDivisionName : '-';
-    }
-    if (RegExp(r'^Divisi\s+\d+$', caseSensitive: false).hasMatch(raw) &&
-        id == sessionDivisionId &&
-        sessionDivisionName.isNotEmpty) {
-      return sessionDivisionName;
-    }
-    return _humanizeJobPlanLabel(raw);
+  final Map<String, String> units;
+  final Map<String, String> divisions;
+  final Map<String, String> employees;
+}
+
+class _ApprovalFilterOption {
+  const _ApprovalFilterOption({
+    required this.value,
+    required this.label,
+    required this.count,
+  });
+
+  final String value;
+  final String label;
+  final int count;
+}
+
+class _ApprovalFilterBar extends StatelessWidget {
+  const _ApprovalFilterBar({
+    required this.unitCount,
+    required this.divisionCount,
+    required this.picCount,
+    required this.hasActiveFilters,
+    required this.onUnitTap,
+    required this.onDivisionTap,
+    required this.onPicTap,
+    required this.onReset,
+  });
+
+  final int unitCount;
+  final int divisionCount;
+  final int picCount;
+  final bool hasActiveFilters;
+  final VoidCallback onUnitTap;
+  final VoidCallback onDivisionTap;
+  final VoidCallback onPicTap;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        _ApprovalFilterChipButton(
+          label: 'Unit',
+          count: unitCount,
+          icon: Icons.directions_car_rounded,
+          onTap: onUnitTap,
+        ),
+        _ApprovalFilterChipButton(
+          label: 'Divisi',
+          count: divisionCount,
+          icon: Icons.apartment_rounded,
+          onTap: onDivisionTap,
+        ),
+        _ApprovalFilterChipButton(
+          label: 'PIC',
+          count: picCount,
+          icon: Icons.person_outline_rounded,
+          onTap: onPicTap,
+        ),
+        if (hasActiveFilters) _ApprovalFilterResetButton(onTap: onReset),
+      ],
+    );
   }
 }
 
-class _NavDrillCard extends StatelessWidget {
-  const _NavDrillCard({
-    required this.title,
-    required this.subtitle,
+class _ApprovalFilterChipButton extends StatelessWidget {
+  const _ApprovalFilterChipButton({
+    required this.label,
+    required this.count,
     required this.icon,
     required this.onTap,
   });
 
-  final String title;
-  final String subtitle;
+  final String label;
+  final int count;
   final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = count > 0;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        height: 44,
+        padding: EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: active
+              ? AppColors.gold.withValues(alpha: 0.16)
+              : AppColors.surfaceInput,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: active ? AppColors.gold : AppColors.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: active ? AppColors.gold : AppColors.textMuted,
+            ),
+            SizedBox(width: 6),
+            Text(
+              active ? '$label ($count)' : label,
+              style: TextStyle(
+                color: active ? AppColors.gold : AppColors.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ApprovalFilterResetButton extends StatelessWidget {
+  const _ApprovalFilterResetButton({required this.onTap});
+
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(10),
       child: Container(
-        margin: EdgeInsets.only(bottom: 10),
-        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        height: 44,
+        padding: EdgeInsets.symmetric(horizontal: 12),
+        alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: AppColors.surfaceCard,
-          borderRadius: BorderRadius.circular(12),
+          color: AppColors.surfaceInput,
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(color: AppColors.border),
         ),
-        child: Row(
-          children: [
-            Icon(icon, color: AppColors.gold, size: 20),
-            SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  Text(
-                    subtitle,
-                    style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right_rounded, color: AppColors.textMuted),
-          ],
+        child: Text(
+          'Reset',
+          style: TextStyle(
+            color: AppColors.textMuted,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+          ),
         ),
       ),
     );
@@ -5479,13 +5829,16 @@ class _ApprovalPlanCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final canSelect = onSelectionChanged != null;
     final unit = _humanizeJobPlanLabel(plan.unitName, 'Unit belum tersedia');
-    final panel = _pickNullableJobPlanText([
-      _humanizeJobPlanLabel(plan.panelName, ''),
-    ]);
+    final division = _humanizeJobPlanLabel(
+      plan.assignedDivision,
+      'Divisi belum tersedia',
+    );
+    final panel =
+        _pickNullableJobPlanText([_humanizeJobPlanLabel(plan.panelName, '')]) ??
+        'Panel / part belum tersedia';
     final jobdesc = _pickJobPlanText([
       plan.description,
     ], 'Jobdesc belum tersedia');
-    final instruction = _pickNullableJobPlanText([plan.note]);
     final pic = _jobPlanPersonLabel([
       plan.employeeName,
       plan.assignedTo,
@@ -5499,6 +5852,10 @@ class _ApprovalPlanCard extends StatelessWidget {
     final duration =
         plan.targetHoursAlias ??
         (plan.targetHours > 0 ? _formatHours(plan.targetHours) : '');
+    final timeText = [
+      if (schedule.isNotEmpty) schedule,
+      if (duration.isNotEmpty) duration,
+    ].join('  |  ');
     return Container(
       margin: EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
@@ -5539,22 +5896,22 @@ class _ApprovalPlanCard extends StatelessWidget {
                         Text(
                           unit,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: 15,
                             fontWeight: FontWeight.w800,
                             color: AppColors.textPrimary,
                           ),
-                          maxLines: 2,
+                          maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        SizedBox(height: 6),
+                        SizedBox(height: 4),
                         Text(
-                          jobdesc,
+                          division,
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 12,
                             color: AppColors.gold,
                             fontWeight: FontWeight.w800,
                           ),
-                          maxLines: 2,
+                          maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ],
@@ -5564,38 +5921,20 @@ class _ApprovalPlanCard extends StatelessWidget {
                   _StatusChip(status: plan.status),
                 ],
               ),
-              if (panel != null || instruction != null) ...[
-                SizedBox(height: 10),
-                if (panel != null)
-                  _ApprovalCardLine(
-                    icon: Icons.view_in_ar_rounded,
-                    text: panel,
-                  ),
-                if (instruction != null)
-                  _ApprovalCardLine(
-                    icon: Icons.notes_rounded,
-                    text: instruction,
-                    maxLines: 2,
-                  ),
-              ],
-              SizedBox(height: 10),
-              Wrap(
-                spacing: 12,
-                runSpacing: 6,
-                children: [
-                  _ApprovalCardMeta(icon: Icons.person_outline, text: pic),
-                  if (schedule.isNotEmpty)
-                    _ApprovalCardMeta(
-                      icon: Icons.schedule_rounded,
-                      text: schedule,
-                    ),
-                  if (duration.isNotEmpty)
-                    _ApprovalCardMeta(
-                      icon: Icons.timer_outlined,
-                      text: duration,
-                    ),
-                ],
+              SizedBox(height: 12),
+              _ApprovalCardLine(
+                icon: Icons.person_outline_rounded,
+                text: pic,
+                highlight: true,
               ),
+              _ApprovalCardLine(icon: Icons.view_in_ar_rounded, text: panel),
+              _ApprovalCardLine(
+                icon: Icons.work_outline_rounded,
+                text: jobdesc,
+                highlight: true,
+              ),
+              if (timeText.isNotEmpty)
+                _ApprovalCardLine(icon: Icons.schedule_rounded, text: timeText),
             ],
           ),
         ),
@@ -5608,12 +5947,12 @@ class _ApprovalCardLine extends StatelessWidget {
   const _ApprovalCardLine({
     required this.icon,
     required this.text,
-    this.maxLines = 1,
+    this.highlight = false,
   });
 
   final IconData icon;
   final String text;
-  final int maxLines;
+  final bool highlight;
 
   @override
   Widget build(BuildContext context) {
@@ -5627,44 +5966,19 @@ class _ApprovalCardLine extends StatelessWidget {
           Expanded(
             child: Text(
               text,
-              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-              maxLines: maxLines,
+              style: TextStyle(
+                fontSize: 12,
+                color: highlight
+                    ? AppColors.textPrimary
+                    : AppColors.textSecondary,
+                fontWeight: highlight ? FontWeight.w800 : FontWeight.w600,
+              ),
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ),
         ],
       ),
-    );
-  }
-}
-
-class _ApprovalCardMeta extends StatelessWidget {
-  const _ApprovalCardMeta({required this.icon, required this.text});
-
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 13, color: AppColors.textMuted),
-        SizedBox(width: 4),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 180),
-          child: Text(
-            text,
-            style: TextStyle(
-              fontSize: 11,
-              color: AppColors.textMuted,
-              fontWeight: FontWeight.w600,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-      ],
     );
   }
 }
@@ -5951,6 +6265,9 @@ class _BrowseTabState extends State<_BrowseTab> {
       final existingDraft = await _repository.getDraft(userId: uid);
       if (existingDraft != null && existingDraft.containsKey('items')) {
         final originalItems = existingDraft['items'] as List<dynamic>;
+        String rejectedPlanId = '';
+        String rejectedReadSource = '';
+        int rejectedPlanVersion = 1;
         final items = originalItems
             .asMap()
             .entries
@@ -5958,12 +6275,44 @@ class _BrowseTabState extends State<_BrowseTab> {
               final item = entry.value as Map<String, dynamic>;
               final draftId =
                   item['draftItemId']?.toString() ?? 'idx_${entry.key}';
-              return draftId != plan.planId;
+              final isDeletedDraft = draftId == plan.planId;
+              if (isDeletedDraft) {
+                rejectedPlanId = item['rejectedPlanId']?.toString() ?? '';
+                rejectedReadSource =
+                    item['rejectedReadSource']?.toString() ?? '';
+                rejectedPlanVersion =
+                    int.tryParse(
+                      '${item['rejectedPlanVersion'] ?? item['version'] ?? ''}',
+                    ) ??
+                    1;
+              }
+              return !isDeletedDraft;
             })
             .map((e) => e.value as Map<String, dynamic>)
             .toList();
 
         if (items.length < originalItems.length) {
+          if (rejectedPlanId.isNotEmpty) {
+            if (rejectedReadSource.toUpperCase().startsWith('V2')) {
+              await _repository.mutateApproval(
+                planId: rejectedPlanId,
+                action: 'cancel',
+                metadata: CommandMetadata(
+                  commandId:
+                      'mobile-delete-rejected-$rejectedPlanId-${DateTime.now().millisecondsSinceEpoch}',
+                  expectedVersion: rejectedPlanVersion <= 0
+                      ? 1
+                      : rejectedPlanVersion,
+                ),
+                rejectReason: 'Dihapus oleh pengaju',
+              );
+            } else {
+              await _repository.deleteRejectedPlan(
+                planId: rejectedPlanId,
+                userId: uid,
+              );
+            }
+          }
           if (items.isEmpty) {
             await _repository.deleteDraft(userId: uid);
           } else {

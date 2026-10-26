@@ -19,6 +19,35 @@ class RemoteQcDataSource implements QcDataSource {
   final ApiClient apiClient;
   final SessionManager sessionManager;
 
+  Future<Map<String, dynamic>> getHistory({
+    String? unitId,
+    String? divisionId,
+    String? dateFrom,
+    String? dateTo,
+    String? resultStatus,
+    int page = 1,
+  }) async {
+    final response = await apiClient.get(
+      '${ApiEndpoints.qc}/history',
+      queryParameters: {
+        'userId': _userId,
+        'page': page,
+        'pageSize': 20,
+        if (unitId != null && unitId.isNotEmpty) 'unitId': unitId,
+        if (divisionId != null && divisionId.isNotEmpty)
+          'divisionId': divisionId,
+        if (dateFrom != null && dateFrom.isNotEmpty) 'dateFrom': dateFrom,
+        if (dateTo != null && dateTo.isNotEmpty) 'dateTo': dateTo,
+        if (resultStatus != null && resultStatus.isNotEmpty)
+          'resultStatus': resultStatus,
+      },
+    );
+    final raw = response.data as Map<String, dynamic>? ?? {};
+    return raw['data'] is Map<String, dynamic>
+        ? raw['data'] as Map<String, dynamic>
+        : raw;
+  }
+
   String get _userId =>
       sessionManager.userId ?? sessionManager.employeeId ?? '';
 
@@ -299,6 +328,7 @@ class RemoteQcDataSource implements QcDataSource {
       'panelName': row['panelName']?.toString() ?? '-',
       'jobName': row['jobName']?.toString() ?? '-',
       'mechanicDivision': division,
+      'picName': row['assignedUserName']?.toString(),
       'totalActualHours': 0.0,
       'targetHoursRevised': ((row['remainingHours'] as num?) ?? 0).toDouble(),
       'countdownStatus': countdownStatus,

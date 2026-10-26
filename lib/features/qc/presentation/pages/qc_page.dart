@@ -1,5 +1,5 @@
 /*
-Tujuan: Halaman QC legacy dan pintu masuk QC V2.
+Tujuan: Halaman QC legacy.
 Caller: Router /qc dan notifikasi QC.
 Dependensi: QcRepository, RemoteQcDataSource, RBAC/session, upload/camera helpers.
 Main Functions: QcTab, QcUnitsPage, QcItemsPage, QcSubmitPage.
@@ -29,8 +29,10 @@ import '../../../../core/widgets/in_app_camera_page.dart';
 import '../../data/datasources/remote_qc_datasource.dart';
 import '../../domain/entities/qc_item.dart';
 import '../../domain/repositories/qc_repository.dart';
-import 'qc_v2_page.dart';
 import '../../../job_plan/data/datasources/job_plan_datasource.dart';
+import 'qc_history_page.dart';
+
+String _qcStartedAtKey(String coreId) => 'qc_started_at_$coreId';
 
 // ─── PAGE 1: LIST DIVISI (TAB UTAMA) ──────────────────────────────────────────
 
@@ -64,13 +66,22 @@ class _QcTabState extends State<QcTab> {
 
       if (itemStr != null) {
         final item = QcItem.fromJson(itemStr);
+        final startedAt =
+            DateTime.tryParse(
+              prefs.getString(_qcStartedAtKey(item.coreId)) ?? '',
+            ) ??
+            DateTime.now();
         if (!mounted) return;
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (_) => QcSubmitPage(item: item, passed: passed),
+              builder: (_) => QcSubmitPage(
+                item: item,
+                passed: passed,
+                startedAt: startedAt,
+              ),
             ),
           );
         });
@@ -93,6 +104,28 @@ class _QcTabState extends State<QcTab> {
 
   @override
   Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: TextButton.icon(
+              icon: const Icon(Icons.history),
+              label: const Text('Riwayat QC'),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const QcHistoryPage()),
+              ),
+            ),
+          ),
+        ),
+        Expanded(child: _buildDivisions(context)),
+      ],
+    );
+  }
+
+  Widget _buildDivisions(BuildContext context) {
     if (_isLoading) {
       return Center(child: CircularProgressIndicator());
     }
@@ -117,86 +150,64 @@ class _QcTabState extends State<QcTab> {
       );
     }
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-          child: SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const QcV2QueuePage()),
-                );
-              },
-              icon: const Icon(Icons.verified_outlined),
-              label: const Text('QC V2 Queue'),
-            ),
-          ),
-        ),
-        Expanded(
-          child: ListView.separated(
+    return ListView.separated(
+      padding: EdgeInsets.all(16),
+      itemCount: _divisions.length,
+      separatorBuilder: (_, __) => SizedBox(height: 12),
+      itemBuilder: (context, i) {
+        final div = _divisions[i];
+        return InkWell(
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => QcUnitsPage(
+                  divisionId: div.divisionId,
+                  divisionName: div.divisionName,
+                ),
+              ),
+            );
+          },
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
             padding: EdgeInsets.all(16),
-            itemCount: _divisions.length,
-            separatorBuilder: (_, __) => SizedBox(height: 12),
-            itemBuilder: (context, i) {
-              final div = _divisions[i];
-              return InkWell(
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => QcUnitsPage(
-                        divisionId: div.divisionId,
-                        divisionName: div.divisionName,
-                      ),
-                    ),
-                  );
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  padding: EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceCard,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.border),
-                  ),
-                  child: Row(
+            decoration: BoxDecoration(
+              color: AppColors.surfaceCard,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              div.divisionName,
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                            SizedBox(height: 4),
-                            Text(
-                              div.totalItem > 0
-                                  ? '${div.totalItem} antrian pekerjaan'
-                                  : 'Ketuk untuk memuat antrian QC',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textMuted,
-                              ),
-                            ),
-                          ],
+                      Text(
+                        div.divisionName,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        div.totalItem > 0
+                            ? '${div.totalItem} antrian pekerjaan'
+                            : 'Ketuk untuk memuat antrian QC',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: AppColors.textMuted,
                         ),
                       ),
                     ],
                   ),
                 ),
-              );
-            },
+              ],
+            ),
           ),
-        ),
-      ],
+        );
+      },
     );
   }
 }
@@ -252,17 +263,34 @@ class _QcUnitsPageState extends State<QcUnitsPage> {
   }
 
   Future<void> _loadUnits() async {
-    _page = 1;
-    final response = await _repo.getQcItems(
-      divisionId: widget.divisionId,
-      page: _page,
-    );
-    if (!mounted) return;
-    setState(() {
-      _unitGroups = response.groups;
-      _hasMore = response.hasMore;
-      _isLoading = false;
-    });
+    try {
+      _page = 1;
+      final response = await _repo.getQcItems(
+        divisionId: widget.divisionId,
+        page: _page,
+      );
+      if (!mounted) return;
+      setState(() {
+        _unitGroups = response.groups;
+        _hasMore = response.hasMore;
+        _isLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _unitGroups = [];
+        _hasMore = false;
+        _isLoading = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            friendlyMessage(error, fallback: 'Gagal memuat antrian QC.'),
+          ),
+          backgroundColor: AppColors.statusLocked,
+        ),
+      );
+    }
   }
 
   Future<void> _loadMoreUnits() async {
@@ -270,41 +298,61 @@ class _QcUnitsPageState extends State<QcUnitsPage> {
       _isFetchingMore = true;
     });
 
-    _page++;
-    final response = await _repo.getQcItems(
-      divisionId: widget.divisionId,
-      page: _page,
-    );
-    if (!mounted) return;
+    try {
+      _page++;
+      final response = await _repo.getQcItems(
+        divisionId: widget.divisionId,
+        page: _page,
+      );
+      if (!mounted) return;
 
-    setState(() {
-      _hasMore = response.hasMore;
+      setState(() {
+        _hasMore = response.hasMore;
 
-      // Append data by unit Id grouping
-      for (final newGroup in response.groups) {
-        final existingIdx = _unitGroups.indexWhere(
-          (g) => g.unitId == newGroup.unitId,
-        );
-        if (existingIdx >= 0) {
-          // Add jobdescs into existing unit group
-          final existingJobdescs = List<QcItem>.from(
-            _unitGroups[existingIdx].jobdescs,
+        // Append data by unit Id grouping
+        for (final newGroup in response.groups) {
+          final existingIdx = _unitGroups.indexWhere(
+            (g) => g.unitId == newGroup.unitId,
           );
-          existingJobdescs.addAll(newGroup.jobdescs);
+          if (existingIdx >= 0) {
+            // Add jobdescs into existing unit group
+            final existingJobdescs = List<QcItem>.from(
+              _unitGroups[existingIdx].jobdescs,
+            );
+            existingJobdescs.addAll(newGroup.jobdescs);
 
-          _unitGroups[existingIdx] = QcUnitGroup(
-            unitId: newGroup.unitId,
-            unitName: newGroup.unitName,
-            jobdescs: existingJobdescs,
-          );
-        } else {
-          // Add entirely new unit group entry
-          _unitGroups.add(newGroup);
+            _unitGroups[existingIdx] = QcUnitGroup(
+              unitId: newGroup.unitId,
+              unitName: newGroup.unitName,
+              jobdescs: existingJobdescs,
+            );
+          } else {
+            // Add entirely new unit group entry
+            _unitGroups.add(newGroup);
+          }
         }
-      }
 
-      _isFetchingMore = false;
-    });
+        _isFetchingMore = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      if (_page > 1) _page--;
+      setState(() {
+        _hasMore = false;
+        _isFetchingMore = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            friendlyMessage(
+              error,
+              fallback: 'Gagal memuat halaman QC berikutnya.',
+            ),
+          ),
+          backgroundColor: AppColors.statusLocked,
+        ),
+      );
+    }
   }
 
   @override
@@ -434,8 +482,7 @@ class _QcItemsPageState extends State<QcItemsPage> {
   late final QcRepository _repo;
   List<QcItem> _items = [];
   bool _isLoading = true;
-  String _selectedPanel = 'all';
-  String _sortMode = 'panel_asc';
+  final Set<String> _picFilters = {};
 
   Timer? _debounce;
   final TextEditingController _searchCtrl = TextEditingController();
@@ -477,10 +524,9 @@ class _QcItemsPageState extends State<QcItemsPage> {
     setState(() {
       _isLoading = false;
       _items = groups.groups.expand((g) => g.jobdescs).toList();
-      if (_selectedPanel != 'all' &&
-          !_items.any((item) => item.panelName == _selectedPanel)) {
-        _selectedPanel = 'all';
-      }
+      _picFilters.removeWhere(
+        (pic) => !_items.any((item) => _picFilterValue(item) == pic),
+      );
     });
   }
 
@@ -493,68 +539,205 @@ class _QcItemsPageState extends State<QcItemsPage> {
       )
       .toList();
 
-  List<String> get _panelOptions {
-    final panels = _antrianItems.map((item) => item.panelName).toSet().toList()
-      ..sort();
-    return ['all', ...panels];
+  String _picLabel(QcItem item) {
+    final pic = item.picName?.trim();
+    return pic == null || pic.isEmpty ? 'PIC belum tersedia' : pic;
+  }
+
+  String _picFilterValue(QcItem item) => _picLabel(item).toUpperCase();
+
+  List<_QcFilterOption> get _picOptions {
+    final byValue = <String, _QcFilterOption>{};
+    for (final item in _antrianItems) {
+      final value = _picFilterValue(item);
+      final label = _picLabel(item);
+      final existing = byValue[value];
+      byValue[value] = _QcFilterOption(
+        value: value,
+        label: label,
+        count: (existing?.count ?? 0) + 1,
+      );
+    }
+    return byValue.values.toList()..sort((a, b) => a.label.compareTo(b.label));
   }
 
   List<QcItem> get _visibleItems {
     final items = _antrianItems.where((item) {
-      if (_selectedPanel != 'all' && item.panelName != _selectedPanel) {
+      if (_picFilters.isNotEmpty &&
+          !_picFilters.contains(_picFilterValue(item))) {
         return false;
       }
       return true;
     }).toList();
 
-    items.sort((a, b) {
-      switch (_sortMode) {
-        case 'hours_desc':
-          return (b.remainingHours ?? 0).compareTo(a.remainingHours ?? 0);
-        case 'hours_asc':
-          return (a.remainingHours ?? 0).compareTo(b.remainingHours ?? 0);
-        case 'job_asc':
-          return a.jobName.compareTo(b.jobName);
-        case 'panel_asc':
-        default:
-          final panelCompare = a.panelName.compareTo(b.panelName);
-          return panelCompare != 0
-              ? panelCompare
-              : a.jobName.compareTo(b.jobName);
-      }
-    });
+    items.sort((a, b) => a.jobName.compareTo(b.jobName));
     return items;
-  }
-
-  String _sortLabel(String value) {
-    switch (value) {
-      case 'hours_desc':
-        return 'Jam terbesar';
-      case 'hours_asc':
-        return 'Jam terkecil';
-      case 'job_asc':
-        return 'Job A-Z';
-      case 'panel_asc':
-      default:
-        return 'Panel A-Z';
-    }
   }
 
   void _resetFilters() {
     _searchCtrl.clear();
     setState(() {
-      _selectedPanel = 'all';
-      _sortMode = 'panel_asc';
+      _picFilters.clear();
     });
     _loadItems();
+  }
+
+  Future<void> _openPicFilter() async {
+    final draft = Set<String>.from(_picFilters);
+    var query = '';
+    final result = await showModalBottomSheet<Set<String>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfaceCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final options = _picOptions
+                .where((item) => item.label.toLowerCase().contains(query))
+                .toList();
+            return SafeArea(
+              child: FractionallySizedBox(
+                heightFactor: 0.72,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(18, 16, 18, 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'PIC',
+                              style: TextStyle(
+                                color: AppColors.textPrimary,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                      SizedBox(height: 10),
+                      TextField(
+                        onChanged: (value) {
+                          setSheetState(() {
+                            query = value.trim().toLowerCase();
+                          });
+                        },
+                        style: TextStyle(color: AppColors.textPrimary),
+                        decoration: InputDecoration(
+                          hintText: 'Cari PIC',
+                          hintStyle: TextStyle(color: AppColors.textMuted),
+                          prefixIcon: Icon(
+                            Icons.search_rounded,
+                            color: AppColors.textMuted,
+                          ),
+                          filled: true,
+                          fillColor: AppColors.surfaceInput,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: AppColors.border),
+                          ),
+                        ),
+                      ),
+                      SizedBox(height: 10),
+                      Expanded(
+                        child: options.isEmpty
+                            ? Center(
+                                child: Text(
+                                  'Tidak ada PIC.',
+                                  style: TextStyle(color: AppColors.textMuted),
+                                ),
+                              )
+                            : ListView.builder(
+                                itemCount: options.length,
+                                itemBuilder: (_, index) {
+                                  final item = options[index];
+                                  final checked = draft.contains(item.value);
+                                  return CheckboxListTile(
+                                    value: checked,
+                                    activeColor: AppColors.gold,
+                                    checkColor: AppColors.background,
+                                    contentPadding: EdgeInsets.zero,
+                                    title: Text(
+                                      item.label,
+                                      style: TextStyle(
+                                        color: AppColors.textPrimary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      '${item.count} pekerjaan',
+                                      style: TextStyle(
+                                        color: AppColors.textMuted,
+                                      ),
+                                    ),
+                                    onChanged: (value) {
+                                      setSheetState(() {
+                                        if (value == true) {
+                                          draft.add(item.value);
+                                        } else {
+                                          draft.remove(item.value);
+                                        }
+                                      });
+                                    },
+                                  );
+                                },
+                              ),
+                      ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => Navigator.pop(ctx, <String>{}),
+                              child: Text('Reset'),
+                            ),
+                          ),
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: () => Navigator.pop(ctx, draft),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: AppColors.gold,
+                                foregroundColor: AppColors.background,
+                              ),
+                              child: Text('Terapkan'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _picFilters
+        ..clear()
+        ..addAll(result);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final session = sl<SessionManager>();
     final canSubmit = hasPermission(session.role, Permission.qcSubmit);
-    final activeFilterCount =
-        (_selectedPanel == 'all' ? 0 : 1) + (_sortMode == 'panel_asc' ? 0 : 1);
+    final activeFilterCount = _picFilters.length;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -623,7 +806,6 @@ class _QcItemsPageState extends State<QcItemsPage> {
   }
 
   Widget _buildCompactFilters(int activeFilterCount) {
-    final panelOptions = _panelOptions;
     return Row(
       children: [
         Expanded(
@@ -638,46 +820,13 @@ class _QcItemsPageState extends State<QcItemsPage> {
                   onTap: () {},
                 ),
                 SizedBox(width: 8),
-                PopupMenuButton<String>(
-                  tooltip: 'Filter panel',
-                  onSelected: (value) => setState(() => _selectedPanel = value),
-                  itemBuilder: (_) => panelOptions
-                      .map(
-                        (panel) => PopupMenuItem<String>(
-                          value: panel,
-                          child: Text(panel == 'all' ? 'Semua panel' : panel),
-                        ),
-                      )
-                      .toList(),
-                  child: _MiniFilterButton(
-                    icon: Icons.filter_alt_rounded,
-                    label: _selectedPanel == 'all' ? 'Panel' : _selectedPanel,
-                    selected: _selectedPanel != 'all',
-                    onTap: null,
-                  ),
-                ),
-                SizedBox(width: 8),
-                PopupMenuButton<String>(
-                  tooltip: 'Urutkan',
-                  onSelected: (value) => setState(() => _sortMode = value),
-                  itemBuilder: (_) => [
-                    PopupMenuItem(value: 'panel_asc', child: Text('Panel A-Z')),
-                    PopupMenuItem(value: 'job_asc', child: Text('Job A-Z')),
-                    PopupMenuItem(
-                      value: 'hours_desc',
-                      child: Text('Jam terbesar'),
-                    ),
-                    PopupMenuItem(
-                      value: 'hours_asc',
-                      child: Text('Jam terkecil'),
-                    ),
-                  ],
-                  child: _MiniFilterButton(
-                    icon: Icons.sort_rounded,
-                    label: _sortLabel(_sortMode),
-                    selected: _sortMode != 'panel_asc',
-                    onTap: null,
-                  ),
+                _MiniFilterButton(
+                  icon: Icons.person_outline_rounded,
+                  label: activeFilterCount > 0
+                      ? 'PIC ($activeFilterCount)'
+                      : 'PIC',
+                  selected: activeFilterCount > 0,
+                  onTap: _openPicFilter,
                 ),
               ],
             ),
@@ -718,12 +867,16 @@ class _QcItemsPageState extends State<QcItemsPage> {
         return _QcCard(
           item: item,
           canSubmit: canSubmit,
-          onAction: (passed) async {
+          onAction: (passed, startedAt) async {
             // Push ke form submit
             final res = await Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (_) => QcSubmitPage(item: item, passed: passed),
+                builder: (_) => QcSubmitPage(
+                  item: item,
+                  passed: passed,
+                  startedAt: startedAt,
+                ),
               ),
             );
             if (res == true) {
@@ -796,13 +949,31 @@ class _MiniFilterButton extends StatelessWidget {
   }
 }
 
+class _QcFilterOption {
+  const _QcFilterOption({
+    required this.value,
+    required this.label,
+    required this.count,
+  });
+
+  final String value;
+  final String label;
+  final int count;
+}
+
 // ─── PAGE 4: FORM SUBMIT FULL SCREEN ───────────────────────────────────────
 
 class QcSubmitPage extends StatefulWidget {
+  const QcSubmitPage({
+    super.key,
+    required this.item,
+    required this.passed,
+    required this.startedAt,
+  });
+
   final QcItem item;
   final bool passed;
-
-  const QcSubmitPage({super.key, required this.item, required this.passed});
+  final DateTime startedAt;
 
   @override
   State<QcSubmitPage> createState() => _QcSubmitPageState();
@@ -810,7 +981,9 @@ class QcSubmitPage extends StatefulWidget {
 
 class _QcSubmitPageState extends State<QcSubmitPage> {
   final _notesCtrl = TextEditingController();
-  final _durationCtrl = TextEditingController();
+  final _reworkStartCtrl = TextEditingController(text: '07:00');
+  final _reworkFinishCtrl = TextEditingController(text: '16:00');
+  final _reworkDescriptionCtrl = TextEditingController();
   double? _reworkHours = 7.0;
 
   String? _selectedUserId;
@@ -824,10 +997,12 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
 
   bool _isUploadingBefore = false;
   bool _isUploadingEvidence = false;
+  bool _reworkIsOvertime = false;
+  bool _reworkIsPriority = false;
 
   SessionManager get _session => sl<SessionManager>();
 
-  bool get _needsDirectReworkPlan => _session.isKdAccess;
+  bool get _needsDirectReworkPlan => !_session.isKdAccess;
 
   String? _safeCurrentRoute() {
     try {
@@ -848,6 +1023,15 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
     _loadDraft();
   }
 
+  @override
+  void dispose() {
+    _notesCtrl.dispose();
+    _reworkStartCtrl.dispose();
+    _reworkFinishCtrl.dispose();
+    _reworkDescriptionCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadDraft() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -856,9 +1040,6 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
         final map = jsonDecode(draftStr) as Map<String, dynamic>;
         if (map['notes'] != null) {
           _notesCtrl.text = map['notes'];
-        }
-        if (map['duration'] != null) {
-          _durationCtrl.text = map['duration'];
         }
         if (map['reworkHours'] != null) {
           _reworkHours = map['reworkHours'] is num
@@ -871,6 +1052,17 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
         if (map['reworkDate'] != null) {
           _reworkDate = DateTime.tryParse(map['reworkDate']);
         }
+        if (map['reworkStartTime'] != null) {
+          _reworkStartCtrl.text = map['reworkStartTime'];
+        }
+        if (map['reworkFinishTime'] != null) {
+          _reworkFinishCtrl.text = map['reworkFinishTime'];
+        }
+        if (map['reworkDescription'] != null) {
+          _reworkDescriptionCtrl.text = map['reworkDescription'];
+        }
+        _reworkIsOvertime = map['reworkIsOvertime'] == true;
+        _reworkIsPriority = map['reworkIsPriority'] == true;
         if (map['photoBeforeUrl'] != null) {
           _photoBeforeUrl = map['photoBeforeUrl'];
         }
@@ -899,12 +1091,22 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
       // Save Form data
       final draftMap = {
         'notes': _notesCtrl.text.isNotEmpty ? _notesCtrl.text : null,
-        'duration': _durationCtrl.text.isNotEmpty ? _durationCtrl.text : null,
         'reworkHours': _reworkHours != null
             ? TimeParser.formatDecimalToHHmm(_reworkHours!)
             : null,
         'selectedUserId': _selectedUserId,
         'reworkDate': _reworkDate?.toIso8601String(),
+        'reworkStartTime': _reworkStartCtrl.text.isNotEmpty
+            ? _reworkStartCtrl.text
+            : null,
+        'reworkFinishTime': _reworkFinishCtrl.text.isNotEmpty
+            ? _reworkFinishCtrl.text
+            : null,
+        'reworkDescription': _reworkDescriptionCtrl.text.isNotEmpty
+            ? _reworkDescriptionCtrl.text
+            : null,
+        'reworkIsOvertime': _reworkIsOvertime,
+        'reworkIsPriority': _reworkIsPriority,
         'photoBeforeUrl': _photoBeforeUrl,
         'evidencePhotoUrl': _evidencePhotoUrl,
         'photoBeforeLocal': _photoBeforeLocal?.path,
@@ -930,6 +1132,19 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
 
   String _formatDateLabel(DateTime date) =>
       DateFormat('d MMM yyyy', 'id_ID').format(date);
+
+  String? _clockOrNull(TextEditingController controller) {
+    final raw = controller.text.trim();
+    if (raw.isEmpty) return null;
+    final parsed = TimeParser.parseTimeOfDay(raw);
+    if (parsed == null) return null;
+    return '${parsed.hour.toString().padLeft(2, '0')}:${parsed.minute.toString().padLeft(2, '0')}';
+  }
+
+  int get _inspectionDurationMinutes {
+    final diff = DateTime.now().difference(widget.startedAt).inMinutes;
+    return diff < 1 ? 1 : diff;
+  }
 
   Future<String?> _uploadPhoto(File file, String type) async {
     final remoteDs = sl<RemoteQcDataSource>();
@@ -1099,6 +1314,12 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
 
   Future<void> _submitData() async {
     final needsDirectReworkPlan = !widget.passed && _needsDirectReworkPlan;
+    final reworkStartTime = needsDirectReworkPlan
+        ? _clockOrNull(_reworkStartCtrl)
+        : null;
+    final reworkFinishTime = needsDirectReworkPlan
+        ? _clockOrNull(_reworkFinishCtrl)
+        : null;
 
     if (needsDirectReworkPlan) {
       if (_reworkDate == null ||
@@ -1108,6 +1329,15 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
           SnackBar(
             content: Text('Tanggal, pekerja, dan jam rework wajib diisi.'),
           ),
+        );
+        return;
+      }
+      if ((_reworkStartCtrl.text.trim().isNotEmpty &&
+              reworkStartTime == null) ||
+          (_reworkFinishCtrl.text.trim().isNotEmpty &&
+              reworkFinishTime == null)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Jam rework harus format HH:mm.')),
         );
         return;
       }
@@ -1123,7 +1353,7 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
         coreId: widget.item.coreId,
         action: widget.passed ? 'lolos' : 'tidak_lolos',
         notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
-        inspectionDurationMinutes: int.tryParse(_durationCtrl.text.trim()),
+        inspectionDurationMinutes: _inspectionDurationMinutes,
         photoBeforeUrl: _photoBeforeUrl,
         evidencePhotoUrl: _evidencePhotoUrl,
         reworkDate: needsDirectReworkPlan ? _formatDate(_reworkDate!) : null,
@@ -1131,6 +1361,15 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
         reworkDailyHours: needsDirectReworkPlan
             ? TimeParser.formatDecimalToHHmm(_reworkHours ?? 7.0)
             : null,
+        reworkStartTime: reworkStartTime,
+        reworkFinishTime: reworkFinishTime,
+        reworkDescription:
+            needsDirectReworkPlan &&
+                _reworkDescriptionCtrl.text.trim().isNotEmpty
+            ? _reworkDescriptionCtrl.text.trim()
+            : null,
+        reworkIsOvertime: needsDirectReworkPlan ? _reworkIsOvertime : null,
+        reworkIsPriority: needsDirectReworkPlan ? _reworkIsPriority : null,
       );
 
       if (!mounted) return;
@@ -1140,6 +1379,7 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
         await prefs.remove('pending_qc_item');
         await prefs.remove('pending_qc_passed');
         await prefs.remove('pending_qc_form');
+        await prefs.remove(_qcStartedAtKey(widget.item.coreId));
       } catch (_) {}
 
       messenger.showSnackBar(
@@ -1232,22 +1472,16 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
             ),
             SizedBox(height: 12),
 
-            TextField(
-              controller: _durationCtrl,
-              keyboardType: TextInputType.number,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(4),
-              ],
-              style: TextStyle(color: AppColors.textPrimary),
-              decoration: InputDecoration(
-                labelText: 'Durasi QC (menit)',
-                filled: true,
-                fillColor: AppColors.surfaceInput,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
-                  borderSide: BorderSide.none,
-                ),
+            Container(
+              width: double.infinity,
+              padding: EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceInput,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                'Durasi QC dihitung otomatis sejak tombol Mulai QC ditekan.',
+                style: TextStyle(color: AppColors.textSecondary, height: 1.35),
               ),
             ),
             SizedBox(height: 20),
@@ -1362,6 +1596,90 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
                 onChanged: (val) {
                   setState(() => _reworkHours = val);
                 },
+              ),
+              SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _reworkStartCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        HHMMFormatter(),
+                        LengthLimitingTextInputFormatter(5),
+                      ],
+                      style: TextStyle(color: AppColors.textPrimary),
+                      decoration: InputDecoration(
+                        labelText: 'Jam mulai',
+                        filled: true,
+                        fillColor: AppColors.surfaceInput,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _reworkFinishCtrl,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        HHMMFormatter(),
+                        LengthLimitingTextInputFormatter(5),
+                      ],
+                      style: TextStyle(color: AppColors.textPrimary),
+                      decoration: InputDecoration(
+                        labelText: 'Jam selesai',
+                        filled: true,
+                        fillColor: AppColors.surfaceInput,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: 12),
+              TextField(
+                controller: _reworkDescriptionCtrl,
+                minLines: 2,
+                maxLines: 4,
+                style: TextStyle(color: AppColors.textPrimary),
+                decoration: InputDecoration(
+                  labelText: 'Detail rework',
+                  hintText: 'Kosongkan jika cukup memakai catatan QC',
+                  filled: true,
+                  fillColor: AppColors.surfaceInput,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+              SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                value: _reworkIsOvertime,
+                onChanged: (value) => setState(() => _reworkIsOvertime = value),
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  'Masuk lembur',
+                  style: TextStyle(color: AppColors.textPrimary),
+                ),
+              ),
+              SwitchListTile.adaptive(
+                value: _reworkIsPriority,
+                onChanged: (value) => setState(() => _reworkIsPriority = value),
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  'Prioritas',
+                  style: TextStyle(color: AppColors.textPrimary),
+                ),
               ),
             ],
             if (!widget.passed && !_needsDirectReworkPlan) ...[
@@ -1528,16 +1846,111 @@ class _PhotoPickerRow extends StatelessWidget {
   }
 }
 
-class _QcCard extends StatelessWidget {
+class _QcCard extends StatefulWidget {
   final QcItem item;
   final bool canSubmit;
-  final Function(bool) onAction; // true=Lolos, false=Reject
+  final Future<void> Function(bool, DateTime)
+  onAction; // true=Lolos, false=Reject
 
   const _QcCard({
     required this.item,
     required this.canSubmit,
     required this.onAction,
   });
+
+  @override
+  State<_QcCard> createState() => _QcCardState();
+}
+
+class _QcCardState extends State<_QcCard> {
+  DateTime? _startedAt;
+  Timer? _ticker;
+
+  QcItem get item => widget.item;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStartedAt();
+  }
+
+  @override
+  void didUpdateWidget(covariant _QcCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.coreId != widget.item.coreId) {
+      _ticker?.cancel();
+      _startedAt = null;
+      _loadStartedAt();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadStartedAt() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_qcStartedAtKey(item.coreId));
+    final parsed = saved == null ? null : DateTime.tryParse(saved);
+    if (!mounted) return;
+    setState(() => _startedAt = parsed);
+    if (parsed != null) _startTicker();
+  }
+
+  Future<void> _startQc() async {
+    final now = DateTime.now();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_qcStartedAtKey(item.coreId), now.toIso8601String());
+    if (!mounted) return;
+    setState(() => _startedAt = now);
+    _startTicker();
+  }
+
+  void _startTicker() {
+    _ticker?.cancel();
+    _ticker = Timer.periodic(Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  String get _elapsedText {
+    final startedAt = _startedAt;
+    if (startedAt == null) return '';
+    final minutes = DateTime.now().difference(startedAt).inMinutes;
+    if (minutes < 60) return '${minutes < 1 ? 1 : minutes} menit';
+    final hours = minutes ~/ 60;
+    final rest = minutes % 60;
+    return rest == 0 ? '$hours jam' : '$hours jam $rest menit';
+  }
+
+  String get _remainingText {
+    final hours = item.remainingHours;
+    if (hours == null) return '-';
+    return '${hours.toStringAsFixed(2)} jam';
+  }
+
+  Widget _line(String label, String value) {
+    return Padding(
+      padding: EdgeInsets.only(top: 6),
+      child: Text.rich(
+        TextSpan(
+          text: '$label: ',
+          style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
+          children: [
+            TextSpan(
+              text: value.isEmpty ? '-' : value,
+              style: TextStyle(
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1551,21 +1964,29 @@ class _QcCard extends StatelessWidget {
     Color statusColor;
     String statusLabel;
 
-    if (isLolos) {
+    if (item.qcLevel == 'QC_KD') {
+      statusColor = AppColors.orange;
+      statusLabel = 'QC KD · Menunggu QA';
+    } else if (isLolos && (item.qcLevel == 'QC_QA' || item.qcLevel == 'QC_ADVISOR')) {
       statusColor = AppColors.statusDone;
-      statusLabel = 'Lolos (${item.qcLevel ?? 'QC'})';
+      statusLabel = 'Lolos QC';
     } else if (isReject) {
       statusColor = AppColors.statusLocked;
-      statusLabel = 'Reject (${item.qcLevel ?? 'QC'})';
+      statusLabel = 'TIDAK LOLOS';
     } else if (isAntrian) {
       statusColor = AppColors.orange;
-      statusLabel = 'Antrian QC';
+      statusLabel = 'PENDING';
     } else {
       statusColor = AppColors.textMuted;
-      statusLabel = 'Monitoring';
+      statusLabel = 'MENUNGGU';
     }
 
-    final canAct = canSubmit && isAntrian;
+    final canAct = widget.canSubmit && isAntrian;
+    final hasStarted = _startedAt != null;
+    if (canAct && hasStarted && !isLolos && !isReject) {
+      statusColor = AppColors.gold;
+      statusLabel = 'SEDANG QC';
+    }
 
     return Container(
       margin: EdgeInsets.only(bottom: 12),
@@ -1578,26 +1999,29 @@ class _QcCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(14, 14, 14, 8),
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 10),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
                   child: Text(
-                    item.panelName,
+                    item.unitName,
                     style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
                       color: AppColors.textPrimary,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 Container(
-                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  margin: EdgeInsets.only(left: 10),
+                  padding: EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                   decoration: BoxDecoration(
                     color: statusColor.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: statusColor.withValues(alpha: 0.35),
+                    ),
                   ),
                   child: Text(
                     statusLabel,
@@ -1612,22 +2036,19 @@ class _QcCard extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: EdgeInsets.symmetric(horizontal: 14),
-            child: Text(
-              item.jobName,
-              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-            ),
-          ),
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Text(
-              'Sisa Jam: ${(item.remainingHours ?? 0).toStringAsFixed(1)} h',
-              style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _line('Panel', item.panelName),
+                _line('Jobdesc', item.jobName),
+                _line('Sisa jam', _remainingText),
+              ],
             ),
           ),
           if (item.qcNotes != null && item.qcNotes!.isNotEmpty)
             Padding(
-              padding: EdgeInsets.fromLTRB(14, 0, 14, 8),
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Container(
                 width: double.infinity,
                 padding: EdgeInsets.all(8),
@@ -1647,37 +2068,83 @@ class _QcCard extends StatelessWidget {
             ),
           if (canAct)
             Padding(
-              padding: EdgeInsets.fromLTRB(14, 4, 14, 14),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => onAction(false),
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: AppColors.statusLocked),
-                        foregroundColor: AppColors.statusLocked,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: hasStarted
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          width: double.infinity,
+                          margin: EdgeInsets.only(bottom: 10),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.gold.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'QC berjalan $_elapsedText',
+                            style: TextStyle(
+                              color: AppColors.gold,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton(
+                                onPressed: () =>
+                                    widget.onAction(false, _startedAt!),
+                                style: OutlinedButton.styleFrom(
+                                  side: BorderSide(
+                                    color: AppColors.statusLocked,
+                                  ),
+                                  foregroundColor: AppColors.statusLocked,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                child: Text('Tidak Lolos'),
+                              ),
+                            ),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: FilledButton(
+                                onPressed: () =>
+                                    widget.onAction(true, _startedAt!),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppColors.statusDone,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                child: Text('Lolos'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    )
+                  : SizedBox(
+                      width: double.infinity,
+                      height: 46,
+                      child: FilledButton.icon(
+                        onPressed: _startQc,
+                        icon: Icon(Icons.play_arrow_rounded),
+                        label: Text('Mulai QC'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.gold,
+                          foregroundColor: AppColors.background,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
                         ),
                       ),
-                      child: Text('Tidak Lolos'),
                     ),
-                  ),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: () => onAction(true),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppColors.statusDone,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      child: Text('Lolos'),
-                    ),
-                  ),
-                ],
-              ),
             ),
           if (!canAct) SizedBox(height: 6),
         ],

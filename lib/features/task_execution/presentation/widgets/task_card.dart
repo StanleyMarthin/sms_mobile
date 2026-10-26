@@ -72,6 +72,11 @@ String _formatHoursWithDayAlias(double decimalHours) {
   return '$compact ($dayText hari)';
 }
 
+String _formatRemainingHoursLabel(double decimalHours) {
+  if (decimalHours <= 0) return '0m';
+  return _formatHoursWithDayAlias(decimalHours);
+}
+
 String _formatTaskClock(String? isoDate) {
   if (isoDate == null || isoDate.trim().isEmpty) return '--:--';
 
@@ -106,11 +111,32 @@ String _formatPlanWindow(TaskEntity task) {
   return '$start-$finish';
 }
 
-String _formatActualWindow(TaskEntity task) {
-  final start = _formatTaskClock(task.startedAt);
-  final finish = _formatTaskClock(task.completedAt);
-  if (start == '--:--' && finish == '--:--') return '-';
-  return '$start-$finish';
+String _readableText(String? value, {String fallback = '-'}) {
+  final text = value?.trim() ?? '';
+  if (text.isEmpty || text == '-') return fallback;
+  return text;
+}
+
+String _displayActualStart(TaskEntity task) {
+  final actual = _formatTaskClock(task.startedAt);
+  if (actual != '--:--') return actual;
+  if (task.hasMonitoringRecord ||
+      task.isCompleted ||
+      task.progressPercent >= 100) {
+    return _formatPlanClock(task.startTime);
+  }
+  return '--:--';
+}
+
+String _displayActualFinish(TaskEntity task) {
+  final actual = _formatTaskClock(task.completedAt);
+  if (actual != '--:--') return actual;
+  if (task.hasMonitoringRecord ||
+      task.isCompleted ||
+      task.progressPercent >= 100) {
+    return _formatPlanClock(task.targetFinishTime);
+  }
+  return '--:--';
 }
 
 double _taskCurrentSessionHours(TaskEntity task) {
@@ -151,13 +177,6 @@ class TaskCard extends StatelessWidget {
   });
 
   void _showDetail(BuildContext context) {
-    String fmtTime(String? iso) {
-      if (iso == null || iso.isEmpty) return '--:--';
-      final dt = DateTime.tryParse(iso);
-      if (dt == null) return '--:--';
-      return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-    }
-
     String formatDuration(double hours) {
       final totalMinutes = (hours * 60).round();
       final h = totalMinutes ~/ 60;
@@ -169,8 +188,13 @@ class TaskCard extends StatelessWidget {
     final totalTargetHours = _taskOverallTargetHours(task);
     final sessionHours = _taskCurrentSessionHours(task);
     final workedTotalHours = task.hoursUsed;
+    final fallbackActualHours = task.totalActualHours > 0
+        ? task.totalActualHours
+        : workedTotalHours;
     final sessionDurationLabel = sessionHours > 0
         ? formatDuration(sessionHours)
+        : fallbackActualHours > 0
+        ? formatDuration(fallbackActualHours)
         : '-';
 
     TaskExecutionDetailSheet.show(
@@ -187,9 +211,9 @@ class TaskCard extends StatelessWidget {
       planFinishTime: task.targetFinishTime,
       planDuration: _formatHoursWithDayAlias(dailyTargetHours),
       planTotalDuration: _formatHoursWithDayAlias(totalTargetHours),
-      planRemainingDuration: _formatHoursWithDayAlias(task.remainingHours),
-      actualStartTime: fmtTime(task.startedAt),
-      actualFinishTime: fmtTime(task.completedAt),
+      planRemainingDuration: _formatRemainingHoursLabel(task.remainingHours),
+      actualStartTime: _displayActualStart(task),
+      actualFinishTime: _displayActualFinish(task),
       actualDuration: sessionDurationLabel,
       actualWorkedTotal: _formatHoursWithDayAlias(workedTotalHours),
       progress: task.progressPercent,
@@ -235,9 +259,9 @@ class TaskCard extends StatelessWidget {
                       _buildFocusBadge(),
                     ],
                     SizedBox(height: 10),
-                    _buildDescription(),
+                    _buildWorkInfo(),
                     SizedBox(height: 10),
-                    _buildSummaryRow(),
+                    _buildPlanTargetRow(),
                     SizedBox(height: 10),
                     _buildBadgeRow(),
                     if (task.isPanelLocked && !task.isInProgress) ...[
@@ -287,29 +311,19 @@ class TaskCard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                task.panelName,
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              SizedBox(height: 2),
-              Text(
-                task.unitName,
-                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
+          child: Text(
+            _readableText(task.unitName),
+            style: TextStyle(
+              fontSize: 16,
+              height: 1.2,
+              fontWeight: FontWeight.w800,
+              color: AppColors.textPrimary,
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
           ),
         ),
+        SizedBox(width: 10),
         _buildStatusDot(),
       ],
     );
@@ -351,46 +365,95 @@ class TaskCard extends StatelessWidget {
     );
   }
 
-  Widget _buildDescription() {
+  Widget _buildWorkInfo() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          task.jobDescription,
-          style: TextStyle(
-            fontSize: 13,
-            color: AppColors.textSecondary,
-            height: 1.4,
-          ),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
-        if (task.instruction != null && task.instruction!.isNotEmpty) ...[
-          SizedBox(height: 4),
-          Text(
-            task.instruction!,
-            style: TextStyle(
-              fontSize: 12,
-              color: AppColors.gold,
-              fontStyle: FontStyle.italic,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+        _infoLine('Panel', task.panelName),
+        SizedBox(height: 5),
+        _infoLine('Jobdesc', task.jobDescription, isStrong: true),
+        SizedBox(height: 5),
+        _infoLine('Instruksi', task.instruction, maxLines: 2),
       ],
     );
   }
 
-  Widget _buildSummaryRow() {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
+  Widget _infoLine(
+    String label,
+    String? value, {
+    bool isStrong = false,
+    int maxLines = 1,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _metaPill('Target', _formatCompactHours(_taskDisplayTargetHours(task))),
-        _metaPill('Plan', _formatPlanWindow(task)),
-        _metaPill('Aktual', _formatActualWindow(task)),
+        SizedBox(
+          width: 70,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textMuted,
+            ),
+          ),
+        ),
+        SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            _readableText(value),
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              fontWeight: isStrong ? FontWeight.w800 : FontWeight.w600,
+              color: isStrong ? AppColors.textPrimary : AppColors.textSecondary,
+            ),
+            maxLines: maxLines,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       ],
+    );
+  }
+
+  Widget _buildPlanTargetRow() {
+    final planText = _formatPlanWindow(task);
+    final totalTarget = _formatCompactHours(_taskOverallTargetHours(task));
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.schedule_rounded, size: 14, color: AppColors.gold),
+          SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              'Plan $planText',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textPrimary,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          SizedBox(width: 10),
+          Text(
+            'Total $totalTarget',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: AppColors.gold,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -399,7 +462,6 @@ class TaskCard extends StatelessWidget {
       spacing: 8,
       runSpacing: 8,
       children: [
-        _badge(task.divisionName, AppColors.textDisabled),
         _badge(
           _categoryLabel(task.taskCategory),
           _categoryColor(task.taskCategory),
@@ -408,35 +470,6 @@ class TaskCard extends StatelessWidget {
         if (task.isRework) _badge('Rework', AppColors.orange),
         if (task.isOvertime) _badge('Overtime', AppColors.gold),
       ],
-    );
-  }
-
-  Widget _metaPill(String label, String value) {
-    return Container(
-      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: AppColors.background,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: RichText(
-        text: TextSpan(
-          children: [
-            TextSpan(
-              text: '$label: ',
-              style: TextStyle(fontSize: 10, color: AppColors.textMuted),
-            ),
-            TextSpan(
-              text: value,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: AppColors.textPrimary,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

@@ -8,6 +8,7 @@ Side Effects: HTTP load detail, approve/reject WO, dan refresh state bloc.
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/widgets/duration_input.dart';
@@ -54,6 +55,21 @@ bool _canActOnWoStage(SessionManager session, String stage) {
           session.hasAnyPerm([Perms.woApprovePm, Perms.woApprove]);
     default:
       return false;
+  }
+}
+
+Future<void> _openWoUrl(BuildContext context, String rawUrl) async {
+  final uri = Uri.tryParse(rawUrl);
+  if (uri == null) return;
+  final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+  if (!ok && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Lampiran tidak bisa dibuka'),
+        backgroundColor: AppColors.statusLocked,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 }
 
@@ -163,10 +179,7 @@ class _WoDetailContent extends StatelessWidget {
         actions: [
           if (wo.isActive)
             IconButton(
-              icon: Icon(
-                Icons.refresh_rounded,
-                color: AppColors.textMuted,
-              ),
+              icon: Icon(Icons.refresh_rounded, color: AppColors.textMuted),
               onPressed: () =>
                   context.read<WorkOrderBloc>().add(LoadWorkOrderDetail(wo.id)),
             ),
@@ -521,6 +534,59 @@ class _InfoCard extends StatelessWidget {
               ),
             ),
           ],
+          if (wo.issueNote != null && wo.issueNote!.isNotEmpty) ...[
+            Divider(color: AppColors.border, height: 16),
+            Text(
+              'Temuan / Masalah',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: AppColors.textMuted,
+              ),
+            ),
+            SizedBox(height: 4),
+            Text(
+              wo.issueNote!,
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+          ],
+          if (wo.mediaUrl != null && wo.mediaUrl!.isNotEmpty) ...[
+            Divider(color: AppColors.border, height: 16),
+            Text(
+              'Lampiran',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+                color: AppColors.textMuted,
+              ),
+            ),
+            SizedBox(height: 8),
+            if ((wo.mediaType ?? '').toLowerCase() == 'image')
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.network(
+                  wo.mediaUrl!,
+                  height: 160,
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => SizedBox.shrink(),
+                ),
+              ),
+            SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => _openWoUrl(context, wo.mediaUrl!),
+              icon: Icon(Icons.open_in_new_rounded, size: 18),
+              label: Text(
+                (wo.mediaType ?? '').toLowerCase() == 'video'
+                    ? 'Buka video'
+                    : 'Buka lampiran',
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.gold,
+                side: BorderSide(color: AppColors.border),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -652,11 +718,7 @@ class _ActionAreaState extends State<_ActionArea> {
         children: [
           Row(
             children: [
-              Icon(
-                Icons.edit_note_rounded,
-                color: AppColors.gold,
-                size: 18,
-              ),
+              Icon(Icons.edit_note_rounded, color: AppColors.gold, size: 18),
               SizedBox(width: 8),
               Text(
                 widget.needsEstimate

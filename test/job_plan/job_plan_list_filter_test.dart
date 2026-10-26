@@ -22,12 +22,17 @@ import 'package:sm_system/features/job_plan/domain/repositories/job_plan_reposit
 import 'package:sm_system/features/job_plan/presentation/widgets/job_plan_list.dart';
 
 class _FakeRepository implements JobPlanRepository {
-  _FakeRepository({List<JobPlan>? operationalPlans})
-    : operationalPlans = operationalPlans ?? [_defaultPlan()];
+  _FakeRepository({
+    List<JobPlan>? operationalPlans,
+    List<JobPlan>? approvalPlans,
+  }) : operationalPlans = operationalPlans ?? [_defaultPlan()],
+       approvalPlans = approvalPlans ?? const [];
 
   final calls = <Map<String, String?>>[];
   final savedDrafts = <List<Map<String, dynamic>>>[];
+  final approvalMutations = <Map<String, Object?>>[];
   final List<JobPlan> operationalPlans;
+  final List<JobPlan> approvalPlans;
   int optionCalls = 0;
   int dropdownUserCalls = 0;
 
@@ -105,6 +110,39 @@ class _FakeRepository implements JobPlanRepository {
     int offset = 0,
   }) async {
     return const fp.Right({'items': <Map<String, dynamic>>[]});
+  }
+
+  @override
+  Future<fp.Either<Failure, List<JobPlan>>> getApprovalQueue({
+    String? divisionId,
+    String? unitId,
+    String? taskDate,
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    return fp.Right(approvalPlans);
+  }
+
+  @override
+  Future<JobPlan> mutateApproval({
+    required String planId,
+    required String action,
+    required CommandMetadata metadata,
+    String? employeeId,
+    String? taskDate,
+    int? plannedStartMinute,
+    int? plannedWorkMinutes,
+    String? note,
+    String? rejectReason,
+  }) async {
+    approvalMutations.add({
+      'planId': planId,
+      'action': action,
+      'commandId': metadata.commandId,
+      'expectedVersion': metadata.expectedVersion,
+      'rejectReason': rejectReason,
+    });
+    return approvalPlans.firstWhere((plan) => plan.planId == planId);
   }
 
   @override
@@ -264,6 +302,52 @@ class _PlannerSession extends SessionManager {
   bool hasAnyPerm(List<String> permissions) => permissions.any(hasPerm);
 }
 
+class _AdvisorSession extends SessionManager {
+  @override
+  String? get employeeId => 'ADV-1';
+  @override
+  String? get divisionName => 'Interior';
+  @override
+  String? get role => 'ADVISOR';
+  @override
+  String? get accessBucket => 'ADV';
+  @override
+  bool get mobileEnabled => true;
+}
+
+JobPlan _v2ApprovalPlan() {
+  return JobPlan(
+    planId: 'v2-plan-1',
+    coreId: 'CORE-1',
+    carId: 'UNIT-1',
+    unitId: 'UNIT-1',
+    divisionId: 'DIV-1',
+    sourceType: 'COUNTDOWN',
+    sourceRefId: 'CORE-1',
+    unitName: 'MB220S',
+    panelName: 'Door RH',
+    assignedDivision: 'Interior',
+    assignedUserId: 'EMP-1',
+    assignedTo: 'Budi',
+    employeeId: 'EMP-1',
+    employeeName: 'Budi',
+    description: 'Painting Door RH',
+    countdownName: 'Painting Door RH',
+    targetHours: 4,
+    workDate: '2026-09-21',
+    taskDate: '2026-09-21',
+    startTime: '08:00',
+    finishTime: '12:00',
+    isOvertime: false,
+    deadline: '',
+    status: 'PENDING_ADV',
+    note: 'Cat warna sesuai sample',
+    approvalState: 'DIVISION_REVIEW',
+    version: 4,
+    readSource: 'v2',
+  );
+}
+
 void main() {
   testWidgets('planner retains Rencana and the existing create source sheet', (
     tester,
@@ -340,6 +424,39 @@ void main() {
       'Painting Door RH',
     );
     expect(repository.dropdownUserCalls, 1);
+  });
+
+  testWidgets('approval detail uses V2 command when approving V2 plan', (
+    tester,
+  ) async {
+    final repository = _FakeRepository(approvalPlans: [_v2ApprovalPlan()]);
+    sl.registerSingleton<JobPlanRepository>(repository);
+    sl.registerSingleton<SessionManager>(_AdvisorSession());
+    addTearDown(sl.reset);
+
+    await tester.pumpWidget(const MaterialApp(home: JobPlanPage()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('appr_v2-plan-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('Budi'), findsWidgets);
+    expect(find.text('2026-09-21'), findsOneWidget);
+    expect(find.text('08:00 - 12:00'), findsOneWidget);
+    expect(find.text('4j'), findsOneWidget);
+    expect(find.text('PIC belum tersedia'), findsNothing);
+    expect(find.text('Jobdesc belum tersedia'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('Setujui'),
+      220,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.text('Setujui').last);
+    await tester.pumpAndSettle();
+
+    expect(repository.approvalMutations, hasLength(1));
+    expect(repository.approvalMutations.single['planId'], 'v2-plan-1');
+    expect(repository.approvalMutations.single['action'], 'approve');
+    expect(repository.approvalMutations.single['expectedVersion'], 4);
   });
 
   testWidgets('JobPlanList filters locally and keeps Jobdesc label', (

@@ -61,6 +61,67 @@ class _CaptureAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _RejectedSubmitCaptureAdapter implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    return ResponseBody.fromString(
+      jsonEncode({
+        'success': true,
+        'data': {'planId': 'REJECTED-1', 'newStatus': 'PENDING_ADV'},
+      }),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _V2RejectedSubmitCaptureAdapter implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    final payload = options.data is Map<String, dynamic>
+        ? options.data as Map<String, dynamic>
+        : <String, dynamic>{};
+    return ResponseBody.fromString(
+      jsonEncode({
+        'success': true,
+        'data': {
+          'planId': 'PLAN-V2-REJECTED',
+          'version': payload['action'] == 'edit_draft' ? 8 : 9,
+          'approvalState': payload['action'] == 'edit_draft'
+              ? 'DRAFT'
+              : 'DIVISION_REVIEW',
+        },
+      }),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 class _ApprovalQueueAdapter implements HttpClientAdapter {
   final requests = <RequestOptions>[];
 
@@ -107,6 +168,109 @@ class _ApprovalQueueAdapter implements HttpClientAdapter {
       jsonEncode({
         'success': true,
         'data': {'items': items, 'type': type, 'count': items.length},
+      }),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _LegacyApprovalQueueAdapter implements HttpClientAdapter {
+  final requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    final isV2 = options.path.endsWith('/sm/job-plans/v2');
+    final query = options.queryParameters;
+    List<Map<String, dynamic>> items;
+    if (isV2) {
+      items = const [];
+    } else if (query['unitId'] == null) {
+      items = const [
+        {
+          'id': 'JAGUARXK120_MRJAMES',
+          'unitName': 'JAGUAR XK120',
+          'unit_name': 'JAGUAR XK120',
+        },
+      ];
+    } else if (query['divisionId'] == null) {
+      items = const [
+        {
+          'id': '12',
+          'divisionId': '12',
+          'name': 'INTERIOR',
+          'divisionName': 'INTERIOR',
+        },
+      ];
+    } else {
+      items = const [
+        {
+          'planId': 'PLAN-LEGACY-1',
+          'coreId': 'core-legacy-1',
+          'taskDate': '2026-09-30',
+          'sourceType': 'ADDITIONAL',
+          'assignedUserId': 'SM-11.003',
+          'assignedUserName': 'AGUS RUSMAWAN',
+          'targetHours': 1.0,
+          'startTime': 28800.0,
+          'finishTime': 32400.0,
+          'status': 'PENDING_ADV',
+          'jobdescription': 'CLEANING',
+          'carId': 'JAGUARXK120_MRJAMES',
+          'panelName': 'BODY DEPAN',
+          'unitName': 'JAGUAR XK120',
+          'divisionId': 12,
+          'divisionName': 'INTERIOR',
+          'note': 'CLEANING - BODY DEPAN',
+        },
+      ];
+    }
+
+    return ResponseBody.fromString(
+      jsonEncode({
+        'success': true,
+        'data': {'items': items, 'count': items.length},
+      }),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _StaticApprovalQueueAdapter implements HttpClientAdapter {
+  _StaticApprovalQueueAdapter(this.items);
+
+  final List<Map<String, dynamic>> items;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    return ResponseBody.fromString(
+      jsonEncode({
+        'success': true,
+        'data': {
+          'items': options.path.endsWith('/sm/job-plans/v2') ? items : [],
+          'type': 'plans',
+          'count': items.length,
+        },
       }),
       200,
       headers: {
@@ -241,6 +405,136 @@ void main() {
     },
   );
 
+  test(
+    'submitDraft resubmits rejected draft instead of creating duplicate plan',
+    () async {
+      final adapter = _RejectedSubmitCaptureAdapter();
+      final session = SessionManager(storage: _MemoryStorage());
+      await session.login(
+        token: 'token',
+        refreshToken: 'refresh',
+        userId: 'KD-1',
+        employeeId: 'KD-1',
+        fullName: 'KD',
+        role: 'kd',
+        divisionName: 'Interior',
+        jabatan: 'KD',
+        divisionId: 1,
+        permissions: const [],
+      );
+      final dataSource = RemoteJobPlanDataSource(
+        apiClient: ApiClient(
+          sessionManager: session,
+          dio: Dio()..httpClientAdapter = adapter,
+        ),
+        sessionManager: session,
+      );
+
+      final ids = await dataSource.submitDraft(
+        userId: 'KD-1',
+        sourceType: 'COUNTDOWN',
+        items: [
+          {
+            'draftItemId': 'draft-rejected-1',
+            'rejectedPlanId': 'REJECTED-1',
+            'sourceType': 'COUNTDOWN',
+            'coreId': 'core-1',
+            'assignedUserId': 'EMP-1',
+            'taskDate': '2026-09-30',
+            'startTime': '08:00',
+            'targetHours': 1.0,
+            'jobDescription': 'Cleaning',
+            'note': 'Cleaning panel',
+          },
+        ],
+      );
+
+      expect(ids, ['REJECTED-1']);
+      expect(adapter.requests, hasLength(1));
+      expect(adapter.requests.single.method, 'PUT');
+      expect(adapter.requests.single.path.endsWith('/sm/job-plans'), isTrue);
+      final payload = adapter.requests.single.data as Map<String, dynamic>;
+      expect(payload['action'], 'resubmit');
+      expect(payload['userId'], 'KD-1');
+      expect(payload['planId'], 'REJECTED-1');
+      final items = payload['items'] as List<dynamic>;
+      expect(items.single, isA<Map<String, dynamic>>());
+      expect(
+        (items.single as Map<String, dynamic>)['rejectedPlanId'],
+        'REJECTED-1',
+      );
+    },
+  );
+
+  test(
+    'submitDraft resubmits V2 rejected draft through edit and submit',
+    () async {
+      final adapter = _V2RejectedSubmitCaptureAdapter();
+      final session = SessionManager(storage: _MemoryStorage());
+      await session.login(
+        token: 'token',
+        refreshToken: 'refresh',
+        userId: 'KD-1',
+        employeeId: 'KD-1',
+        fullName: 'KD',
+        role: 'kd',
+        divisionName: 'Interior',
+        jabatan: 'KD',
+        divisionId: 1,
+        permissions: const [],
+      );
+      final dataSource = RemoteJobPlanDataSource(
+        apiClient: ApiClient(
+          sessionManager: session,
+          dio: Dio()..httpClientAdapter = adapter,
+        ),
+        sessionManager: session,
+      );
+
+      final ids = await dataSource.submitDraft(
+        userId: 'KD-1',
+        sourceType: 'COUNTDOWN',
+        items: [
+          {
+            'draftItemId': 'draft-v2-rejected-1',
+            'rejectedPlanId': 'PLAN-V2-REJECTED',
+            'rejectedPlanVersion': 7,
+            'rejectedReadSource': 'V2_REDIS',
+            'sourceType': 'COUNTDOWN',
+            'coreId': 'core-1',
+            'assignedUserId': 'EMP-1',
+            'taskDate': '2026-09-30',
+            'startTime': '08:00',
+            'targetHours': 1.0,
+            'jobDescription': 'Cleaning revised',
+            'note': 'Cleaning panel revised',
+          },
+        ],
+      );
+
+      expect(ids, ['PLAN-V2-REJECTED']);
+      expect(adapter.requests, hasLength(2));
+      expect(adapter.requests.every((r) => r.method == 'PUT'), isTrue);
+      expect(
+        adapter.requests.every(
+          (r) => r.path.endsWith('/sm/job-plans/v2/PLAN-V2-REJECTED'),
+        ),
+        isTrue,
+      );
+
+      final editPayload = adapter.requests[0].data as Map<String, dynamic>;
+      expect(editPayload['action'], 'edit_draft');
+      expect(editPayload['expectedVersion'], 7);
+      expect(editPayload['plannedStartMinute'], 480);
+      expect(editPayload['plannedWorkMinutes'], 60);
+      expect(editPayload['jobDescription'], 'Cleaning revised');
+
+      final submitPayload = adapter.requests[1].data as Map<String, dynamic>;
+      expect(submitPayload['action'], 'submit');
+      expect(submitPayload['expectedVersion'], 8);
+    },
+  );
+
   test('operational detail request carries the current actor', () async {
     final adapter = _CaptureAdapter();
     final session = SessionManager(storage: _MemoryStorage());
@@ -314,4 +608,91 @@ void main() {
     expect(plans.single['createdBy'], 'KD-1');
     expect(plans.single['version'], 2);
   });
+
+  test(
+    'approval queue flattens legacy unit division hierarchy into plans',
+    () async {
+      final adapter = _LegacyApprovalQueueAdapter();
+      final session = SessionManager(storage: _MemoryStorage());
+      await session.login(
+        token: 'token',
+        refreshToken: 'refresh',
+        userId: 'KD-1',
+        employeeId: 'KD-1',
+        fullName: 'KD',
+        role: 'kd',
+        divisionName: 'INTERIOR',
+        jabatan: 'KD',
+        divisionId: 12,
+        permissions: const [],
+      );
+      final dataSource = RemoteJobPlanDataSource(
+        apiClient: ApiClient(
+          sessionManager: session,
+          dio: Dio()..httpClientAdapter = adapter,
+        ),
+        sessionManager: session,
+      );
+
+      final plans = await dataSource.getApprovalQueue(taskDate: '2026-09-30');
+
+      expect(plans, hasLength(1));
+      expect(plans.single['planId'], 'PLAN-LEGACY-1');
+      expect(plans.single['unitName'], 'JAGUAR XK120');
+      expect(plans.single['assignedTo'], 'AGUS RUSMAWAN');
+      expect(plans.single['panelName'], 'BODY DEPAN');
+      expect(plans.single['workDate'], '2026-09-30');
+      expect(
+        adapter.requests.where((r) => !r.path.endsWith('/v2')),
+        hasLength(3),
+      );
+    },
+  );
+
+  test(
+    'approval queue hides approved plans because they belong to execution',
+    () async {
+      final adapter = _ApprovalQueueAdapter();
+      final session = SessionManager(storage: _MemoryStorage());
+      await session.login(
+        token: 'token',
+        refreshToken: 'refresh',
+        userId: 'ADV-1',
+        employeeId: 'ADV-1',
+        fullName: 'Advisor',
+        role: 'advisor',
+        divisionName: 'QA',
+        jabatan: 'Advisor',
+        divisionId: 12,
+        permissions: const [],
+      );
+      final dataSource = RemoteJobPlanDataSource(
+        apiClient: ApiClient(
+          sessionManager: session,
+          dio: Dio()..httpClientAdapter = adapter,
+        ),
+        sessionManager: session,
+      );
+
+      final plans = await dataSource.getApprovalQueue(taskDate: '2026-09-29');
+      expect(plans, hasLength(1));
+
+      final approved = Map<String, dynamic>.from(plans.single)
+        ..['status'] = 'APPROVED'
+        ..['approvalState'] = 'APPROVED';
+      final hiddenAdapter = _StaticApprovalQueueAdapter([approved]);
+      final hiddenSource = RemoteJobPlanDataSource(
+        apiClient: ApiClient(
+          sessionManager: session,
+          dio: Dio()..httpClientAdapter = hiddenAdapter,
+        ),
+        sessionManager: session,
+      );
+
+      expect(
+        await hiddenSource.getApprovalQueue(taskDate: '2026-09-29'),
+        isEmpty,
+      );
+    },
+  );
 }

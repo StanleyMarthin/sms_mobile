@@ -31,6 +31,7 @@ abstract class ViewTaskRepository {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   });
 
   Future<Either<Failure, ViewTaskEntity>> updateCheckpointSession({
@@ -41,6 +42,7 @@ abstract class ViewTaskRepository {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   });
 
   Future<Either<Failure, ViewTaskEntity>> validateCheckpointSession({

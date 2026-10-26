@@ -82,6 +82,9 @@ class WorkOrderRemoteDataSource {
     required String targetDivId,
     required String jobDetail,
     String? notes,
+    String? issueNote,
+    String? mediaUrl,
+    String? mediaType,
     required String targetDate,
     String? panelName,
     String? sectionName,
@@ -99,6 +102,9 @@ class WorkOrderRemoteDataSource {
         'targetDivId': targetDivId,
         'jobDetail': jobDetail,
         if (notes != null && notes.isNotEmpty) 'notes': notes,
+        if (issueNote != null && issueNote.isNotEmpty) 'issueNote': issueNote,
+        if (mediaUrl != null && mediaUrl.isNotEmpty) 'mediaUrl': mediaUrl,
+        if (mediaType != null && mediaType.isNotEmpty) 'mediaType': mediaType,
         'targetDate': targetDate,
         if (panelName != null) 'panelName': panelName,
         if (sectionName != null && sectionName.isNotEmpty)
@@ -134,6 +140,9 @@ class WorkOrderRemoteDataSource {
           : 'PENDING_KD_TARGET',
       requestDate: targetDate,
       notes: notes,
+      issueNote: issueNote,
+      mediaUrl: mediaUrl,
+      mediaType: mediaType,
     );
   }
 
@@ -359,6 +368,13 @@ class WorkOrderRemoteDataSource {
         j['kpNotes'],
         j['mpNotes'],
       ]),
+      issueNote: _pickString([
+        j['issueNote'],
+        j['issue_note'],
+        j['temuanAwal'],
+      ]),
+      mediaUrl: _pickString([j['mediaUrl'], j['media_url']]),
+      mediaType: _pickString([j['mediaType'], j['media_type']]),
       picId: _pickString([
         j['picId'],
         j['assignedUserId'],

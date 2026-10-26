@@ -7,9 +7,11 @@ Side Effects: HTTP dropdown fetch dan dispatch create WO ke bloc.
 */
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/di/injection.dart';
+import '../../../../core/services/upload_service.dart';
 import '../../../job_plan/domain/repositories/job_plan_repository.dart';
 import '../../domain/repositories/work_order_repository.dart';
 import '../bloc/work_order_bloc.dart';
@@ -26,11 +28,18 @@ class _WoCreateItemDraft {
   String? selectedPanelName;
   final jobDetailCtrl = TextEditingController();
   final quomCtrl = TextEditingController();
+  final issueCtrl = TextEditingController();
+  String? localMediaPath;
+  String? uploadedMediaUrl;
+  String? mediaType;
+  bool uploading = false;
 
   bool get hasAnyInput =>
       (selectedPanelName?.trim().isNotEmpty ?? false) ||
       jobDetailCtrl.text.trim().isNotEmpty ||
-      quomCtrl.text.trim().isNotEmpty;
+      quomCtrl.text.trim().isNotEmpty ||
+      issueCtrl.text.trim().isNotEmpty ||
+      localMediaPath != null;
 
   bool get isValid => jobDetailCtrl.text.trim().isNotEmpty;
 
@@ -43,12 +52,16 @@ class _WoCreateItemDraft {
   Map<String, dynamic> toPayload() => {
     'jobDetail': jobDetailCtrl.text.trim(),
     if (buildNotes() != null) 'notes': buildNotes(),
+    if (issueCtrl.text.trim().isNotEmpty) 'issueNote': issueCtrl.text.trim(),
+    if (uploadedMediaUrl != null) 'mediaUrl': uploadedMediaUrl,
+    if (mediaType != null) 'mediaType': mediaType,
     if (selectedPanelName != null) 'panelName': selectedPanelName,
   };
 
   void dispose() {
     jobDetailCtrl.dispose();
     quomCtrl.dispose();
+    issueCtrl.dispose();
   }
 }
 
@@ -139,6 +152,32 @@ class _WoCreatePageState extends State<WoCreatePage> {
     }
 
     setState(() => _isSubmitting = true);
+    try {
+      final uploader = sl<UploadService>();
+      for (final item in validItems) {
+        if (item.localMediaPath == null || item.uploadedMediaUrl != null) {
+          continue;
+        }
+        setState(() => item.uploading = true);
+        final uploaded = await uploader.uploadWorkOrderMedia(
+          localPath: item.localMediaPath!,
+          unit: _selectedCar!['unit_name']?.toString() ?? 'UNIT',
+          division: _selectedDiv!['name']?.toString() ?? 'DIVISI',
+          job: item.jobDetailCtrl.text,
+          panel: item.selectedPanelName,
+        );
+        if (!mounted) return;
+        item.uploadedMediaUrl = uploaded?.url;
+        item.mediaType = uploaded?.type;
+        setState(() => item.uploading = false);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+        _snack(e.toString());
+      }
+      return;
+    }
     final result = await _workOrderRepository.createWorkOrdersBatch(
       carId: _selectedCar!['id']?.toString() ?? '',
       targetDivId: _selectedDiv!['id']?.toString() ?? '',
@@ -174,6 +213,66 @@ class _WoCreatePageState extends State<WoCreatePage> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  Future<void> _pickMedia(_WoCreateItemDraft item) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: AppColors.surfaceCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(Icons.photo_camera_rounded, color: AppColors.gold),
+              title: Text(
+                'Ambil foto',
+                style: TextStyle(color: AppColors.textPrimary),
+              ),
+              onTap: () => Navigator.pop(ctx, 'camera'),
+            ),
+            ListTile(
+              leading: Icon(Icons.photo_library_rounded, color: AppColors.gold),
+              title: Text(
+                'Pilih foto',
+                style: TextStyle(color: AppColors.textPrimary),
+              ),
+              onTap: () => Navigator.pop(ctx, 'photo'),
+            ),
+            ListTile(
+              leading: Icon(Icons.videocam_rounded, color: AppColors.gold),
+              title: Text(
+                'Pilih video',
+                style: TextStyle(color: AppColors.textPrimary),
+              ),
+              onTap: () => Navigator.pop(ctx, 'video'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    final picker = ImagePicker();
+    final XFile? file = switch (picked) {
+      'camera' => await picker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 70,
+      ),
+      'photo' => await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 70,
+      ),
+      _ => await picker.pickVideo(source: ImageSource.gallery),
+    };
+    if (file == null || !mounted) return;
+    setState(() {
+      item.localMediaPath = file.path;
+      item.uploadedMediaUrl = null;
+      item.mediaType = picked == 'video' ? 'video' : 'image';
+    });
   }
 
   // ── Search pickers ─────────────────────────────────────────────────────
@@ -654,7 +753,84 @@ class _WoCreatePageState extends State<WoCreatePage> {
             style: TextStyle(color: AppColors.textPrimary),
             decoration: _inputDeco('QUOM (opsional, akan masuk catatan)'),
           ),
+          SizedBox(height: 10),
+          TextField(
+            controller: item.issueCtrl,
+            maxLines: 3,
+            style: TextStyle(color: AppColors.textPrimary),
+            decoration: _inputDeco('Temuan / masalah (opsional)'),
+          ),
+          SizedBox(height: 10),
+          _buildMediaPicker(item),
         ],
+      ),
+    );
+  }
+
+  Widget _buildMediaPicker(_WoCreateItemDraft item) {
+    final path = item.localMediaPath;
+    final fileName = path?.split('/').last;
+    return InkWell(
+      onTap: item.uploading ? null : () => _pickMedia(item),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: double.infinity,
+        padding: EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceInput,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: path == null
+                ? AppColors.border
+                : AppColors.gold.withValues(alpha: 0.5),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              item.mediaType == 'video'
+                  ? Icons.videocam_rounded
+                  : Icons.image_rounded,
+              color: path == null ? AppColors.textMuted : AppColors.gold,
+            ),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                item.uploading
+                    ? 'Mengunggah lampiran...'
+                    : (fileName ?? 'Tambah foto/video (opsional)'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: path == null
+                      ? AppColors.textDisabled
+                      : AppColors.textPrimary,
+                  fontSize: 13,
+                  fontWeight: path == null ? FontWeight.w500 : FontWeight.w700,
+                ),
+              ),
+            ),
+            if (path != null && !item.uploading)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() {
+                  item.localMediaPath = null;
+                  item.uploadedMediaUrl = null;
+                  item.mediaType = null;
+                }),
+                icon: Icon(Icons.close_rounded, color: AppColors.textMuted),
+              )
+            else if (item.uploading)
+              SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppColors.gold,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

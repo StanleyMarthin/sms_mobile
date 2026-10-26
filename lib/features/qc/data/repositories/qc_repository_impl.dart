@@ -203,6 +203,7 @@ class QcRepositoryImpl implements QcRepository {
       panelName: item['panelName'] as String? ?? '-',
       jobName: item['jobName'] as String? ?? '-',
       mechanicDivision: item['mechanicDivision'] as String? ?? '',
+      picName: item['picName'] as String?,
       totalActualHours: (item['totalActualHours'] as num?)?.toDouble() ?? 0,
       targetHoursRevised: (item['targetHoursRevised'] as num?)?.toDouble() ?? 0,
       countdownStatus: item['countdownStatus'] as String? ?? '',

@@ -18,7 +18,6 @@ import '../bloc/task_view/task_view_bloc.dart';
 import '../bloc/task_view/task_view_event.dart';
 import '../bloc/task_view/task_view_state.dart';
 import '../widgets/date_filter_bar.dart';
-import '../widgets/task_filters.dart';
 import '../widgets/view_task_card.dart';
 import 'mechanic_task_page.dart';
 
@@ -59,10 +58,22 @@ class TaskViewPage extends StatelessWidget {
 }
 
 /// Internal task list content with filters and cards.
-class _TaskViewContent extends StatelessWidget {
+class _TaskViewContent extends StatefulWidget {
   final TaskType taskType;
   final String? focusTaskId;
   const _TaskViewContent({required this.taskType, required this.focusTaskId});
+
+  @override
+  State<_TaskViewContent> createState() => _TaskViewContentState();
+}
+
+class _TaskViewContentState extends State<_TaskViewContent> {
+  final Set<String> _selectedDivisionIds = {};
+  final Set<String> _selectedUnitIds = {};
+  final Set<String> _selectedEmployeeIds = {};
+
+  TaskType get taskType => widget.taskType;
+  String? get focusTaskId => widget.focusTaskId;
 
   @override
   Widget build(BuildContext context) {
@@ -105,7 +116,9 @@ class _TaskViewContent extends StatelessWidget {
   Widget _buildLoadingView(BuildContext context, TaskFilter filter) {
     return CustomScrollView(
       slivers: [
-        SliverToBoxAdapter(child: _buildFilterSection(context, filter, false)),
+        SliverToBoxAdapter(
+          child: _buildFilterSection(context, filter, const []),
+        ),
         SliverFillRemaining(
           child: Center(
             child: CircularProgressIndicator(color: AppColors.gold),
@@ -120,7 +133,7 @@ class _TaskViewContent extends StatelessWidget {
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
-          child: _buildFilterSection(context, state.filter, false),
+          child: _buildFilterSection(context, state.filter, const []),
         ),
         SliverFillRemaining(
           child: Center(
@@ -181,189 +194,43 @@ class _TaskViewContent extends StatelessWidget {
 
   // ── Loaded view with task list ────────────────────────
   Widget _buildLoadedView(BuildContext context, TaskViewLoaded state) {
-    final tasks = _sortTasks(state.tasks);
-    final groupedDivisions = _groupByDivision(tasks);
-
-    // Jika hanya ada 1 divisi (kasus KD), langsung tampilkan Unitnya saja agar simple.
-    final skipDivision = groupedDivisions.length == 1;
+    final allTasks = _sortTasks(state.tasks);
+    final tasks = _applyLocalDisplayFilters(allTasks);
 
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
-          child: _buildFilterSection(
-            context,
-            state.filter,
-            state.canFilterDivision,
-          ),
+          child: _buildFilterSection(context, state.filter, allTasks),
         ),
 
-        // Tambahkan Ringkasan Status Monitoring di paling atas
-        SliverToBoxAdapter(child: _buildMonitoringSummary(tasks)),
-
-        SliverToBoxAdapter(child: _buildSectionHeader(state)),
+        SliverToBoxAdapter(child: _buildSectionHeader(state, tasks.length)),
 
         if (tasks.isEmpty)
           SliverFillRemaining(child: _EmptyView())
-        else if (skipDivision)
-          _buildDirectUnitList(context, state, groupedDivisions.first.value)
         else
-          _buildDivisionList(context, groupedDivisions),
+          SliverList(
+            delegate: SliverChildBuilderDelegate((context, index) {
+              final task = tasks[index];
+              return ViewTaskCard(
+                task: task,
+                taskDate: state.filter.date.toIso8601String().substring(0, 10),
+                isHighlighted: task.planDailyId == focusTaskId,
+                showEmployee: true,
+                showDivision: true,
+                onCheckpointTap:
+                    hasPermission(state.role, Permission.taskCheckpoint) &&
+                        task.managementCheckpointHistory.isNotEmpty
+                    ? (TaskCheckpointSession session) =>
+                          _showCheckpointReviewDialog(context, task, session)
+                    : null,
+                actionArea: _buildTaskActionArea(context, state, task),
+              );
+            }, childCount: tasks.length),
+          ),
 
         // Bottom padding
         SliverToBoxAdapter(child: SizedBox(height: 24)),
       ],
-    );
-  }
-
-  Widget _buildMonitoringSummary(List<ViewTaskEntity> tasks) {
-    if (tasks.isEmpty) return SizedBox.shrink();
-
-    final active = tasks
-        .where((t) => t.status == 'PROSES' || t.status == 'CHECK_PROGRESS')
-        .length;
-    final done = tasks.where((t) => t.status == 'DONE').length;
-    final pending = tasks.length - active - done;
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
-      child: Row(
-        children: [
-          _summaryCounter('Belum', pending, AppColors.orange),
-          SizedBox(width: 8),
-          _summaryCounter('Aktif', active, AppColors.gold),
-          SizedBox(width: 8),
-          _summaryCounter('Selesai', done, AppColors.statusDone),
-        ],
-      ),
-    );
-  }
-
-  Widget _summaryCounter(String label, int count, Color color) {
-    return Expanded(
-      child: Container(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: color.withValues(alpha: 0.2)),
-        ),
-        child: Column(
-          children: [
-            Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: color,
-              ),
-            ),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                color: color,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDivisionList(
-    BuildContext context,
-    List<MapEntry<String, List<ViewTaskEntity>>> entries,
-  ) {
-    return SliverList(
-      delegate: SliverChildBuilderDelegate((context, index) {
-        final entry = entries[index];
-        return _DrilldownTile(
-          icon: Icons.category_outlined,
-          title: entry.key,
-          subtitle:
-              '${_uniqueUnitCount(entry.value)} kendaraan • ${entry.value.length} pekerjaan',
-          trailingLabel: _statusSummary(entry.value),
-          onTap: () => _navigateToUnits(context, entry.key, entry.key),
-        );
-      }, childCount: entries.length),
-    );
-  }
-
-  Widget _buildDirectUnitList(
-    BuildContext context,
-    TaskViewLoaded state,
-    List<ViewTaskEntity> divisionTasks,
-  ) {
-    final groupedUnits = <String, List<ViewTaskEntity>>{};
-    for (final task in divisionTasks) {
-      groupedUnits.putIfAbsent(task.unit.unitName, () => []).add(task);
-    }
-    final entries = groupedUnits.entries.toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
-
-    return SliverList(
-      delegate: SliverChildBuilderDelegate((context, index) {
-        final entry = entries[index];
-        return _DrilldownTile(
-          icon: Icons.directions_car_filled_outlined,
-          title: entry.key,
-          subtitle:
-              '${entry.value.length} pekerjaan • ${_operatorSummary(entry.value)}',
-          trailingLabel: _statusSummary(entry.value),
-          onTap: () => _navigateToJobdescs(
-            context,
-            entry.key,
-            entry.key,
-            state.filter.divisionId ??
-                divisionTasks.first.division.divisionName,
-          ),
-        );
-      }, childCount: entries.length),
-    );
-  }
-
-  void _navigateToUnits(
-    BuildContext context,
-    String title,
-    String divisionName,
-  ) {
-    final taskViewBloc = context.read<TaskViewBloc>();
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => BlocProvider.value(
-          value: taskViewBloc,
-          child: _TaskUnitDrilldownPage(
-            title: title,
-            divisionName: divisionName,
-            taskType: taskType,
-            focusTaskId: focusTaskId,
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _navigateToJobdescs(
-    BuildContext context,
-    String title,
-    String unitName,
-    String divisionName,
-  ) {
-    final taskViewBloc = context.read<TaskViewBloc>();
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => BlocProvider.value(
-          value: taskViewBloc,
-          child: _TaskJobdescPage(
-            title: title,
-            unitName: unitName,
-            divisionName: divisionName,
-            taskType: taskType,
-            focusTaskId: focusTaskId,
-          ),
-        ),
-      ),
     );
   }
 
@@ -378,53 +245,48 @@ class _TaskViewContent extends StatelessWidget {
     return sorted;
   }
 
-  List<MapEntry<String, List<ViewTaskEntity>>> _groupByDivision(
-    List<ViewTaskEntity> tasks,
-  ) {
-    final grouped = <String, List<ViewTaskEntity>>{};
+  List<ViewTaskEntity> _applyLocalDisplayFilters(List<ViewTaskEntity> tasks) {
+    return tasks.where((task) {
+      if (_selectedDivisionIds.isNotEmpty &&
+          !_selectedDivisionIds.contains(task.division.divisionId)) {
+        return false;
+      }
+      if (_selectedUnitIds.isNotEmpty &&
+          !_selectedUnitIds.contains(task.unit.unitId)) {
+        return false;
+      }
+      if (_selectedEmployeeIds.isNotEmpty &&
+          !_selectedEmployeeIds.contains(task.employee.employeeId)) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  List<_TaskFilterOption> _uniqueFilterOptions(
+    Iterable<ViewTaskEntity> tasks, {
+    required String Function(ViewTaskEntity task) idOf,
+    required String Function(ViewTaskEntity task) labelOf,
+  }) {
+    final byId = <String, _TaskFilterOption>{};
     for (final task in tasks) {
-      grouped.putIfAbsent(task.division.divisionName, () => []).add(task);
+      final id = idOf(task).trim();
+      final label = labelOf(task).trim();
+      if (id.isEmpty || label.isEmpty || label == '-') continue;
+      byId[id] = _TaskFilterOption(id: id, label: label);
     }
-    final entries = grouped.entries.toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
-    return entries;
-  }
-
-  int _uniqueUnitCount(List<ViewTaskEntity> tasks) =>
-      tasks.map((task) => task.unit.unitId).toSet().length;
-
-  String _operatorSummary(List<ViewTaskEntity> tasks) {
-    final employees = tasks.map((task) => task.employee.employeeName).toSet();
-    if (employees.isEmpty) return 'Belum ada mekanik';
-    if (employees.length == 1) return employees.first;
-    return '${employees.length} mekanik';
-  }
-
-  String _statusSummary(List<ViewTaskEntity> tasks) {
-    final active = tasks
-        .where(
-          (task) =>
-              task.status == 'PROSES' ||
-              task.status == 'CHECK_PROGRESS' ||
-              task.status == 'SUBMITTED',
-        )
-        .length;
-    if (active > 0) {
-      return '$active berjalan';
-    }
-    final done = tasks.where((task) => task.status == 'DONE').length;
-    if (done == tasks.length) {
-      return 'Selesai semua';
-    }
-    return '${tasks.length} task';
+    final values = byId.values.toList();
+    values.sort((a, b) => a.label.compareTo(b.label));
+    return values;
   }
 
   // ── Filter section ────────────────────────────────────
   Widget _buildFilterSection(
     BuildContext context,
     TaskFilter filter,
-    bool canFilterDivision,
+    List<ViewTaskEntity> allTasks,
   ) {
+    final activeCount = _activeFilterCount();
     return Padding(
       padding: EdgeInsets.only(top: 12, bottom: 4),
       child: Column(
@@ -440,158 +302,54 @@ class _TaskViewContent extends StatelessWidget {
             ),
           ),
 
-          if (canFilterDivision) ...[
-            SizedBox(height: 8),
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  if (_hasActiveFilter(filter))
-                    Padding(
-                      padding: EdgeInsets.only(right: 8),
-                      child: Text(
-                        _activeFilterLabel(filter),
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                    ),
-                  InkWell(
-                    onTap: () => _showFilterSheet(context, filter),
-                    borderRadius: BorderRadius.circular(999),
-                    child: Container(
-                      padding: EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceCard,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Icon(
-                            Icons.tune_rounded,
-                            size: 18,
-                            color: AppColors.gold,
-                          ),
-                          if (_activeFilterCount(filter) > 0)
-                            Positioned(
-                              top: -6,
-                              right: -6,
-                              child: Container(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: 5,
-                                  vertical: 1,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppColors.gold,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  '${_activeFilterCount(filter)}',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppColors.background,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  bool _hasActiveFilter(TaskFilter filter) =>
-      filter.divisionId != null || filter.unitId != null;
-
-  int _activeFilterCount(TaskFilter filter) {
-    var count = 0;
-    if (filter.divisionId != null) count++;
-    if (filter.unitId != null) count++;
-    return count;
-  }
-
-  String _activeFilterLabel(TaskFilter filter) {
-    final labels = <String>[];
-    if (filter.divisionId != null) labels.add('Divisi');
-    if (filter.unitId != null) labels.add('Unit');
-    return labels.join(' • ');
-  }
-
-  Future<void> _showFilterSheet(BuildContext context, TaskFilter filter) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: AppColors.surfaceCard,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetContext) {
-        return SafeArea(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(16, 16, 16, 20),
+          SizedBox(height: 8),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
             child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Filter Task',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-                SizedBox(height: 12),
-                TaskDivisionFilter(
-                  selectedDivisionId: filter.divisionId,
-                  onDivisionChanged: (id) => context.read<TaskViewBloc>().add(
-                    ChangeTaskDivision(divisionId: id),
-                  ),
-                ),
-                SizedBox(height: 12),
-                TaskUnitFilter(
-                  selectedUnitId: filter.unitId,
-                  onUnitChanged: (id) => context.read<TaskViewBloc>().add(
-                    ChangeTaskUnit(unitId: id),
-                  ),
-                ),
-                SizedBox(height: 12),
                 Row(
                   children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () {
-                          context.read<TaskViewBloc>().add(
-                            ChangeTaskDivision(divisionId: null),
-                          );
-                          context.read<TaskViewBloc>().add(
-                            ChangeTaskUnit(unitId: null),
-                          );
-                        },
-                        icon: Icon(Icons.refresh_rounded, size: 16),
-                        label: Text('Reset'),
-                      ),
-                    ),
-                    SizedBox(width: 12),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: () => Navigator.pop(sheetContext),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppColors.gold,
-                          foregroundColor: AppColors.background,
+                    Expanded(child: _buildActiveFilterChips()),
+                    SizedBox(width: 10),
+                    InkWell(
+                      onTap: () => _showFilterSheet(context, allTasks),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        height: 40,
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceCard,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: activeCount > 0
+                                ? AppColors.gold
+                                : AppColors.border,
+                          ),
                         ),
-                        child: Text('Tutup'),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.tune_rounded,
+                              size: 17,
+                              color: AppColors.gold,
+                            ),
+                            SizedBox(width: 7),
+                            Text(
+                              activeCount > 0
+                                  ? 'Filter ($activeCount)'
+                                  : 'Filter',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: activeCount > 0
+                                    ? AppColors.gold
+                                    : AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -599,13 +357,400 @@ class _TaskViewContent extends StatelessWidget {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActiveFilterChips() {
+    final chips = <Widget>[];
+
+    if (_selectedUnitIds.isNotEmpty) {
+      chips.add(
+        _activeFilterChip(
+          'Unit ${_selectedUnitIds.length}',
+          () => setState(_selectedUnitIds.clear),
+        ),
+      );
+    }
+    if (_selectedDivisionIds.isNotEmpty) {
+      chips.add(
+        _activeFilterChip(
+          'Divisi ${_selectedDivisionIds.length}',
+          () => setState(_selectedDivisionIds.clear),
+        ),
+      );
+    }
+    if (_selectedEmployeeIds.isNotEmpty) {
+      chips.add(
+        _activeFilterChip(
+          'PIC ${_selectedEmployeeIds.length}',
+          () => setState(_selectedEmployeeIds.clear),
+        ),
+      );
+    }
+
+    if (chips.isEmpty) {
+      return Text(
+        'Semua pekerjaan',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: AppColors.textMuted,
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (var i = 0; i < chips.length; i++) ...[
+            if (i > 0) SizedBox(width: 6),
+            chips[i],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _activeFilterChip(String label, VoidCallback onClear) {
+    return InkWell(
+      onTap: onClear,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        height: 32,
+        padding: EdgeInsets.only(left: 10, right: 7),
+        decoration: BoxDecoration(
+          color: AppColors.gold.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: AppColors.gold.withValues(alpha: 0.25)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: AppColors.gold,
+              ),
+            ),
+            SizedBox(width: 5),
+            Icon(Icons.close_rounded, size: 14, color: AppColors.gold),
+          ],
+        ),
+      ),
+    );
+  }
+
+  int _activeFilterCount() {
+    var count = 0;
+    if (_selectedDivisionIds.isNotEmpty) count++;
+    if (_selectedUnitIds.isNotEmpty) count++;
+    if (_selectedEmployeeIds.isNotEmpty) count++;
+    return count;
+  }
+
+  Future<void> _showFilterSheet(
+    BuildContext context,
+    List<ViewTaskEntity> allTasks,
+  ) async {
+    final divisionIds = Set<String>.from(_selectedDivisionIds);
+    final unitIds = Set<String>.from(_selectedUnitIds);
+    final employeeIds = Set<String>.from(_selectedEmployeeIds);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfaceCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: StatefulBuilder(
+            builder: (sheetContext, setSheetState) {
+              final divisions = _divisionOptionsForSheet(allTasks);
+              final units = _unitOptionsForSheet(allTasks, divisionIds);
+              final employees = _employeeOptionsForSheet(
+                allTasks,
+                divisionIds,
+                unitIds,
+              );
+
+              return Padding(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 42,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: AppColors.border,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                    SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Saring daftar',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(sheetContext),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      'Pilih satu atau beberapa unit, divisi, dan PIC.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                    SizedBox(height: 14),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight:
+                            MediaQuery.of(sheetContext).size.height * 0.58,
+                      ),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          children: [
+                            _filterGroup(
+                              title: 'Unit',
+                              options: units,
+                              selectedIds: unitIds,
+                              onToggle: (id) => setSheetState(
+                                () => _toggleSelection(unitIds, id),
+                              ),
+                            ),
+                            SizedBox(height: 12),
+                            _filterGroup(
+                              title: 'Divisi',
+                              options: divisions,
+                              selectedIds: divisionIds,
+                              onToggle: (id) => setSheetState(() {
+                                _toggleSelection(divisionIds, id);
+                                final allowedUnits = _unitOptionsForSheet(
+                                  allTasks,
+                                  divisionIds,
+                                ).map((item) => item.id).toSet();
+                                unitIds.removeWhere(
+                                  (unitId) => !allowedUnits.contains(unitId),
+                                );
+                              }),
+                            ),
+                            SizedBox(height: 12),
+                            _filterGroup(
+                              title: 'PIC',
+                              options: employees,
+                              selectedIds: employeeIds,
+                              onToggle: (id) => setSheetState(
+                                () => _toggleSelection(employeeIds, id),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => setSheetState(() {
+                              divisionIds.clear();
+                              unitIds.clear();
+                              employeeIds.clear();
+                            }),
+                            child: Text('Reset'),
+                          ),
+                        ),
+                        SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: () {
+                              setState(() {
+                                _selectedDivisionIds
+                                  ..clear()
+                                  ..addAll(divisionIds);
+                                _selectedUnitIds
+                                  ..clear()
+                                  ..addAll(unitIds);
+                                _selectedEmployeeIds
+                                  ..clear()
+                                  ..addAll(employeeIds);
+                              });
+                              Navigator.pop(sheetContext);
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.gold,
+                              foregroundColor: AppColors.background,
+                            ),
+                            child: Text('Terapkan'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
         );
       },
     );
   }
 
+  List<_TaskFilterOption> _divisionOptionsForSheet(List<ViewTaskEntity> tasks) {
+    return _uniqueFilterOptions(
+      tasks,
+      idOf: (task) => task.division.divisionId,
+      labelOf: (task) => task.division.divisionName,
+    );
+  }
+
+  List<_TaskFilterOption> _unitOptionsForSheet(
+    List<ViewTaskEntity> tasks,
+    Set<String> divisionIds,
+  ) {
+    return _uniqueFilterOptions(
+      tasks.where(
+        (task) =>
+            divisionIds.isEmpty ||
+            divisionIds.contains(task.division.divisionId),
+      ),
+      idOf: (task) => task.unit.unitId,
+      labelOf: (task) => task.unit.unitName,
+    );
+  }
+
+  List<_TaskFilterOption> _employeeOptionsForSheet(
+    List<ViewTaskEntity> tasks,
+    Set<String> divisionIds,
+    Set<String> unitIds,
+  ) {
+    return _uniqueFilterOptions(
+      tasks.where((task) {
+        final divisionOk =
+            divisionIds.isEmpty ||
+            divisionIds.contains(task.division.divisionId);
+        final unitOk = unitIds.isEmpty || unitIds.contains(task.unit.unitId);
+        return divisionOk && unitOk;
+      }),
+      idOf: (task) => task.employee.employeeId,
+      labelOf: (task) => task.employee.employeeName,
+    );
+  }
+
+  void _toggleSelection(Set<String> selectedIds, String id) {
+    if (selectedIds.contains(id)) {
+      selectedIds.remove(id);
+    } else {
+      selectedIds.add(id);
+    }
+  }
+
+  Widget _filterGroup({
+    required String title,
+    required List<_TaskFilterOption> options,
+    required Set<String> selectedIds,
+    required ValueChanged<String> onToggle,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: AppColors.gold,
+            ),
+          ),
+          SizedBox(height: 8),
+          if (options.isEmpty)
+            Text(
+              'Tidak ada pilihan',
+              style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+            )
+          else
+            Column(
+              children: options.map((option) {
+                final selected = selectedIds.contains(option.id);
+                return InkWell(
+                  onTap: () => onToggle(option.id),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 7),
+                    child: Row(
+                      children: [
+                        Icon(
+                          selected
+                              ? Icons.check_box_rounded
+                              : Icons.check_box_outline_blank_rounded,
+                          size: 19,
+                          color: selected
+                              ? AppColors.gold
+                              : AppColors.textMuted,
+                        ),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            option.label,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              height: 1.25,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: selected
+                                  ? AppColors.textPrimary
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
   // ── Section header with context info ──────────────────
-  Widget _buildSectionHeader(TaskViewLoaded state) {
+  Widget _buildSectionHeader(TaskViewLoaded state, int visibleCount) {
     return Padding(
       padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
       child: Row(
@@ -634,7 +779,7 @@ class _TaskViewContent extends StatelessWidget {
               borderRadius: BorderRadius.circular(10),
             ),
             child: Text(
-              '${state.tasks.length}',
+              '$visibleCount',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
@@ -753,11 +898,7 @@ class _TaskViewContent extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(
-                Icons.play_circle_outline,
-                size: 16,
-                color: AppColors.gold,
-              ),
+              Icon(Icons.play_circle_outline, size: 16, color: AppColors.gold),
               SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -972,10 +1113,7 @@ class _TaskViewContent extends StatelessWidget {
                   ),
                   Text(
                     statusLabel,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textMuted,
-                    ),
+                    style: TextStyle(fontSize: 11, color: AppColors.textMuted),
                   ),
                 ],
               ),
@@ -1086,15 +1224,7 @@ class _TaskViewContent extends StatelessWidget {
       text: currentSystemProgress.toString(),
     );
 
-    // KD biasanya melakukan monitoring di waktu sekarang
-    final checkpointTimeCtrl = TextEditingController(
-      text: editingSession?.checkpointTime ?? _defaultCheckpointTime(),
-    );
-
-    String jobStatus =
-        editingSession?.jobStatus ??
-        (int.tryParse(progressCtrl.text) == 100 ? 'DONE' : 'ON_PROGRESS');
-
+    final noteCtrl = TextEditingController();
     final isEditing = editingSession != null;
 
     await showDialog<void>(
@@ -1200,18 +1330,28 @@ class _TaskViewContent extends StatelessWidget {
                         borderRadius: BorderRadius.circular(12),
                       ),
                     ),
-                    onChanged: (value) {
-                      final parsed = int.tryParse(value.trim()) ?? 0;
-                      if (parsed >= 100 && jobStatus != 'DONE') {
-                        setDialogState(() => jobStatus = 'DONE');
-                      } else if (parsed < 100 && jobStatus == 'DONE') {
-                        setDialogState(() => jobStatus = 'ON_PROGRESS');
-                      }
-                    },
                   ),
                   SizedBox(height: 16),
 
-                  // --- Jam Monitoring ---
+                  TextField(
+                    controller: noteCtrl,
+                    minLines: 2,
+                    maxLines: 3,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: AppColors.textPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'Keterangan opsional',
+                      hintText: 'Contoh: hasil sesuai pantauan',
+                      filled: true,
+                      fillColor: AppColors.surfaceInput,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: 10),
                   Row(
                     children: [
                       Icon(
@@ -1220,102 +1360,17 @@ class _TaskViewContent extends StatelessWidget {
                         color: AppColors.textMuted,
                       ),
                       SizedBox(width: 8),
-                      Text(
-                        'Waktu monitoring:',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                      Spacer(),
-                      InkWell(
-                        onTap: () async {
-                          final picked = await _pickClockTime(
-                            context: dialogContext,
-                            initialValue: checkpointTimeCtrl.text.trim(),
-                          );
-                          if (picked != null) {
-                            setDialogState(
-                              () => checkpointTimeCtrl.text = picked,
-                            );
-                          }
-                        },
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            border: Border.all(color: AppColors.border),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            checkpointTimeCtrl.text,
-                            style: TextStyle(fontWeight: FontWeight.bold),
+                      Expanded(
+                        child: Text(
+                          'Jam monitoring dicatat otomatis saat disimpan.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.textMuted,
                           ),
                         ),
                       ),
                     ],
                   ),
-                  SizedBox(height: 16),
-
-                  // --- Status Pekerjaan ---
-                  DropdownButtonFormField<String>(
-                    initialValue: jobStatus,
-                    decoration: InputDecoration(
-                      labelText: 'Status monitoring',
-                    ),
-                    dropdownColor: AppColors.surfaceCard,
-                    items: [
-                      DropdownMenuItem(
-                        value: 'ON_PROGRESS',
-                        child: Text('On Progress'),
-                      ),
-                      DropdownMenuItem(value: 'DONE', child: Text('Selesai')),
-                      DropdownMenuItem(
-                        value: 'PENDING',
-                        child: Text('Pending'),
-                      ),
-                    ],
-                    onChanged: (value) {
-                      if (value != null) {
-                        setDialogState(() => jobStatus = value);
-                      }
-                    },
-                  ),
-                  if (jobStatus == 'PENDING') ...[
-                    SizedBox(height: 8),
-                    Container(
-                      padding: EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: AppColors.orange.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: AppColors.orange.withValues(alpha: 0.3),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.warning_amber_rounded,
-                            color: AppColors.orange,
-                            size: 16,
-                          ),
-                          SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Status pending hanya menandai hasil monitoring, bukan mengubah hasil kerja anggota.',
-                              style: TextStyle(
-                                fontSize: 10,
-                                color: AppColors.orange,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
 
                   // --- Riwayat Singkat (Vertical Timeline) ---
                   if (task.managementCheckpointHistory.isNotEmpty) ...[
@@ -1371,6 +1426,12 @@ class _TaskViewContent extends StatelessWidget {
             FilledButton(
               onPressed: () {
                 final progressVal = int.tryParse(progressCtrl.text.trim()) ?? 0;
+                final normalizedProgress = progressVal.clamp(0, 100);
+                final checkpointTime = _defaultCheckpointTime();
+                final jobStatus = normalizedProgress >= 100
+                    ? 'DONE'
+                    : 'ON_PROGRESS';
+                final note = noteCtrl.text.trim();
 
                 if (isEditing) {
                   context.read<TaskViewBloc>().add(
@@ -1379,9 +1440,10 @@ class _TaskViewContent extends StatelessWidget {
                       sessionNumber: editingSession.sessionNumber,
                       startWorkTime: defaultStartWorkTime,
                       finishWorkTime: defaultFinishWorkTime,
-                      progress: progressVal,
-                      checkpointTime: checkpointTimeCtrl.text.trim(),
+                      progress: normalizedProgress,
+                      checkpointTime: checkpointTime,
                       jobStatus: jobStatus,
+                      note: note.isEmpty ? null : note,
                     ),
                   );
                 } else {
@@ -1390,9 +1452,10 @@ class _TaskViewContent extends StatelessWidget {
                       planDailyId: task.planDailyId,
                       startWorkTime: defaultStartWorkTime,
                       finishWorkTime: defaultFinishWorkTime,
-                      progress: progressVal,
-                      checkpointTime: checkpointTimeCtrl.text.trim(),
+                      progress: normalizedProgress,
+                      checkpointTime: checkpointTime,
                       jobStatus: jobStatus,
+                      note: note.isEmpty ? null : note,
                     ),
                   );
                 }
@@ -1437,10 +1500,7 @@ class _TaskViewContent extends StatelessWidget {
             SizedBox(height: 12),
             Text(
               '${session.progress}% • ${session.jobStatusLabel}',
-              style: TextStyle(
-                fontSize: 12,
-                color: AppColors.textPrimary,
-              ),
+              style: TextStyle(fontSize: 12, color: AppColors.textPrimary),
             ),
             SizedBox(height: 8),
             Text(
@@ -1451,10 +1511,7 @@ class _TaskViewContent extends StatelessWidget {
               SizedBox(height: 8),
               Text(
                 'Tervalidasi: ${session.reviewersLabel}',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: AppColors.textMuted,
-                ),
+                style: TextStyle(fontSize: 11, color: AppColors.textMuted),
               ),
             ] else ...[
               SizedBox(height: 8),
@@ -1490,31 +1547,6 @@ class _TaskViewContent extends StatelessWidget {
     final now = DateTime.now();
     final hour = now.hour.toString().padLeft(2, '0');
     final minute = now.minute.toString().padLeft(2, '0');
-    return '$hour:$minute';
-  }
-
-  Future<String?> _pickClockTime({
-    required BuildContext context,
-    required String initialValue,
-  }) async {
-    final initialTime = _parseClockToTimeOfDay(initialValue) ?? TimeOfDay.now();
-    final picked = await showTimePicker(
-      context: context,
-      initialTime: initialTime,
-    );
-    if (picked == null) return null;
-    return _formatTimeOfDay(picked);
-  }
-
-  TimeOfDay? _parseClockToTimeOfDay(String value) {
-    final minutes = _parseClockToMinutes(value);
-    if (minutes == null) return null;
-    return TimeOfDay(hour: minutes ~/ 60, minute: minutes % 60);
-  }
-
-  String _formatTimeOfDay(TimeOfDay value) {
-    final hour = value.hour.toString().padLeft(2, '0');
-    final minute = value.minute.toString().padLeft(2, '0');
     return '$hour:$minute';
   }
 
@@ -1607,9 +1639,7 @@ class _TaskViewContent extends StatelessWidget {
               minLines: 2,
               maxLines: 3,
               style: TextStyle(color: AppColors.textPrimary),
-              decoration: InputDecoration(
-                labelText: 'Catatan Validasi Final',
-              ),
+              decoration: InputDecoration(labelText: 'Catatan Validasi Final'),
             ),
           ],
         ),
@@ -1638,6 +1668,13 @@ class _TaskViewContent extends StatelessWidget {
       ),
     );
   }
+}
+
+class _TaskFilterOption {
+  const _TaskFilterOption({required this.id, required this.label});
+
+  final String id;
+  final String label;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1680,332 +1717,6 @@ class _EmptyView extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _DrilldownTile extends StatelessWidget {
-  const _DrilldownTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.trailingLabel,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final String trailingLabel;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        margin: EdgeInsets.fromLTRB(16, 0, 16, 10),
-        padding: EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppColors.surfaceCard,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.border),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: AppColors.background,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.borderSubtle),
-              ),
-              child: Icon(icon, color: AppColors.gold, size: 18),
-            ),
-            SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: AppColors.textMuted,
-                      height: 1.35,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.gold.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    trailingLabel,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.gold,
-                    ),
-                  ),
-                ),
-                SizedBox(height: 6),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 20,
-                  color: AppColors.textMuted,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _TaskUnitDrilldownPage extends StatelessWidget {
-  const _TaskUnitDrilldownPage({
-    required this.title,
-    required this.divisionName,
-    required this.taskType,
-    required this.focusTaskId,
-  });
-
-  final String title;
-  final String divisionName;
-  final TaskType taskType;
-  final String? focusTaskId;
-
-  String _operatorSummary(List<ViewTaskEntity> tasks) {
-    final employees = tasks.map((task) => task.employee.employeeName).toSet();
-    if (employees.length == 1) {
-      return employees.first;
-    }
-    return '${employees.length} mekanik';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: AppColors.surfaceCard,
-        foregroundColor: AppColors.textPrimary,
-        title: Text(title),
-      ),
-      body: BlocBuilder<TaskViewBloc, TaskViewState>(
-        builder: (context, state) {
-          final tasks = state is TaskViewLoaded
-              ? state.tasks
-              : <ViewTaskEntity>[];
-          final divisionTasks = tasks
-              .where((task) => task.division.divisionName == divisionName)
-              .toList();
-          final groupedUnits = <String, List<ViewTaskEntity>>{};
-          for (final task in divisionTasks) {
-            groupedUnits.putIfAbsent(task.unit.unitName, () => []).add(task);
-          }
-          final entries = groupedUnits.entries.toList()
-            ..sort((a, b) => a.key.compareTo(b.key));
-
-          return ListView(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, 24),
-            children: [
-              Container(
-                padding: EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceCard,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Text(
-                  'Divisi $divisionName memiliki ${entries.length} kendaraan.',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-              SizedBox(height: 12),
-              ...entries.map((entry) {
-                final unitTasks = List<ViewTaskEntity>.from(entry.value)
-                  ..sort(
-                    (a, b) =>
-                        a.task.jobDescription.compareTo(b.task.jobDescription),
-                  );
-                final active = unitTasks
-                    .where(
-                      (task) =>
-                          task.status == 'PROSES' ||
-                          task.status == 'CHECK_PROGRESS' ||
-                          task.status == 'SUBMITTED',
-                    )
-                    .length;
-                final trailingLabel = active > 0
-                    ? '$active berjalan'
-                    : '${unitTasks.length} tugas';
-                return _DrilldownTile(
-                  icon: Icons.directions_car_filled_outlined,
-                  title: entry.key,
-                  subtitle:
-                      '${unitTasks.length} pekerjaan • ${_operatorSummary(unitTasks)}',
-                  trailingLabel: trailingLabel,
-                  onTap: () {
-                    final taskViewBloc = context.read<TaskViewBloc>();
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => BlocProvider.value(
-                          value: taskViewBloc,
-                          child: _TaskJobdescPage(
-                            title: entry.key,
-                            unitName: entry.key,
-                            divisionName: divisionName,
-                            taskType: taskType,
-                            focusTaskId: focusTaskId,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                );
-              }),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _TaskJobdescPage extends StatelessWidget {
-  const _TaskJobdescPage({
-    required this.title,
-    required this.unitName,
-    required this.divisionName,
-    required this.taskType,
-    required this.focusTaskId,
-  });
-
-  final String title;
-  final String unitName;
-  final String divisionName;
-  final TaskType taskType;
-  final String? focusTaskId;
-
-  @override
-  Widget build(BuildContext context) {
-    final viewContent = _TaskViewContent(
-      taskType: taskType,
-      focusTaskId: focusTaskId,
-    );
-
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: AppColors.surfaceCard,
-        foregroundColor: AppColors.textPrimary,
-        title: Text(title),
-      ),
-      body: BlocBuilder<TaskViewBloc, TaskViewState>(
-        builder: (context, state) {
-          if (state is! TaskViewLoaded) {
-            return Center(
-              child: CircularProgressIndicator(color: AppColors.gold),
-            );
-          }
-
-          final tasks =
-              List<ViewTaskEntity>.from(
-                state.tasks.where(
-                  (task) =>
-                      task.unit.unitName == unitName &&
-                      task.division.divisionName == divisionName,
-                ),
-              )..sort((a, b) {
-                final aFocus = a.planDailyId == focusTaskId ? 1 : 0;
-                final bFocus = b.planDailyId == focusTaskId ? 1 : 0;
-                if (aFocus != bFocus) {
-                  return bFocus.compareTo(aFocus);
-                }
-                return a.task.jobDescription.compareTo(b.task.jobDescription);
-              });
-
-          if (tasks.isEmpty) {
-            return _EmptyView();
-          }
-
-          return ListView(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, 24),
-            children: [
-              Container(
-                padding: EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceCard,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Text(
-                  'Kendaraan ini memiliki ${tasks.length} pekerjaan.',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-              SizedBox(height: 12),
-              ...tasks.map(
-                (task) => ViewTaskCard(
-                  task: task,
-                  taskDate: state.filter.date.toIso8601String().substring(
-                    0,
-                    10,
-                  ),
-                  isHighlighted: task.planDailyId == focusTaskId,
-                  showEmployee: state.role != 'op',
-                  showDivision: false,
-                  onCheckpointTap:
-                      hasPermission(state.role, Permission.taskCheckpoint) &&
-                          task.managementCheckpointHistory.isNotEmpty
-                      ? (TaskCheckpointSession session) => viewContent
-                            ._showCheckpointReviewDialog(context, task, session)
-                      : null,
-                  actionArea: viewContent._buildTaskActionArea(
-                    context,
-                    state,
-                    task,
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
       ),
     );
   }

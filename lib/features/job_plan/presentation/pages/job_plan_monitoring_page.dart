@@ -13,6 +13,7 @@ import 'package:sm_system/core/di/injection.dart';
 import '../../domain/entities/job_plan.dart';
 import '../../domain/repositories/job_plan_repository.dart';
 import '../utils/job_plan_command_feedback.dart';
+import '../widgets/job_plan_operational_browser.dart';
 
 class JobPlanMonitoringPage extends StatefulWidget {
   const JobPlanMonitoringPage({super.key, this.initialPlans, this.repository});
@@ -25,36 +26,21 @@ class JobPlanMonitoringPage extends StatefulWidget {
 }
 
 class _JobPlanMonitoringPageState extends State<JobPlanMonitoringPage> {
-  late Future<List<JobPlan>> _future;
-
-  @override
-  void initState() {
-    super.initState();
-    _future = widget.initialPlans != null
-        ? Future.value(widget.initialPlans!)
-        : (widget.repository ?? sl<JobPlanRepository>()).listOperationalPlans();
-  }
-
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<JobPlan>>(
-      future: _future,
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final plans = snapshot.data!.where(_isMonitorable).toList();
-        if (plans.isEmpty) {
-          return const Center(child: Text('Tidak ada monitoring'));
-        }
-        return ListView.separated(
-          padding: const EdgeInsets.all(12),
-          itemCount: plans.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
-          itemBuilder: (context, index) =>
-              _MonitoringCard(plan: plans[index], onVerify: _verify),
-        );
-      },
+    return JobPlanOperationalBrowser(
+      initialPlans: widget.initialPlans,
+      repository: widget.repository,
+      emptyLabel: 'Tidak ada rencana yang perlu dimonitor.',
+      predicate: _isMonitorable,
+      showMonitoringSummary: true,
+      actionBuilder: (context, plan, reload) => _MonitoringAction(
+        plan: plan,
+        onVerify: (verifiedTotal, progress, note) async {
+          await _verify(plan, verifiedTotal, progress, note);
+          await reload();
+        },
+      ),
     );
   }
 
@@ -77,19 +63,11 @@ class _JobPlanMonitoringPageState extends State<JobPlanMonitoringPage> {
         progressSeen: progress,
         note: note,
       );
-      setState(() {
-        _future = repo.listOperationalPlans();
-      });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(JobPlanCommandFeedback.message(e))),
       );
-      if (JobPlanCommandFeedback.shouldRefresh(e)) {
-        setState(() {
-          _future = repo.listOperationalPlans();
-        });
-      }
     }
   }
 
@@ -102,37 +80,17 @@ class _JobPlanMonitoringPageState extends State<JobPlanMonitoringPage> {
   }
 }
 
-class _MonitoringCard extends StatelessWidget {
-  const _MonitoringCard({required this.plan, required this.onVerify});
+class _MonitoringAction extends StatelessWidget {
+  const _MonitoringAction({required this.plan, required this.onVerify});
 
   final JobPlan plan;
-  final Future<void> Function(JobPlan, int, int?, String?) onVerify;
+  final Future<void> Function(int, int?, String?) onVerify;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              plan.panelName,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            Text('Target: ${_hours(plan.countdownTargetMinutes)}'),
-            Text('Allocated: ${_hours((plan.targetHours * 60).round())}'),
-            Text('Worked: ${_hours(plan.accumulatedMinutes)}'),
-            Text('Verified: ${_hours(plan.verifiedMinutes)}'),
-            Text('Pending: ${_hours(plan.unverifiedMinutes)}'),
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: () => _openVerify(context),
-              child: const Text('VERIFY'),
-            ),
-          ],
-        ),
-      ),
+    return FilledButton(
+      onPressed: () => _openVerify(context),
+      child: const Text('Verifikasi monitoring'),
     );
   }
 
@@ -177,18 +135,10 @@ class _MonitoringCard extends StatelessWidget {
     );
     if (ok == true) {
       await onVerify(
-        plan,
         int.tryParse(total.text) ?? plan.verifiedMinutes,
         int.tryParse(progress.text),
         note.text.trim(),
       );
     }
-  }
-
-  String _hours(int minutes) {
-    if (minutes <= 0) return '0 jam';
-    final hours = minutes ~/ 60;
-    final rest = minutes % 60;
-    return rest == 0 ? '$hours jam' : '$hours jam $rest menit';
   }
 }

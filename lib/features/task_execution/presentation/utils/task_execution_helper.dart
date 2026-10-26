@@ -8,11 +8,38 @@ Side Effects: Tidak ada; hanya transformasi data in-memory.
 import '../../../countdown/presentation/utils/countdown_helper.dart';
 
 class TaskExecutionHelper {
+  static int _parseMinutes(String value) {
+    final parts = value.split(':');
+    if (parts.length != 2) return 0;
+    return (int.tryParse(parts[0]) ?? 0) * 60 + (int.tryParse(parts[1]) ?? 0);
+  }
+
+  static String _formatMinutes(int minutes) {
+    final normalized = ((minutes % (24 * 60)) + (24 * 60)) % (24 * 60);
+    return '${(normalized ~/ 60).toString().padLeft(2, '0')}:${(normalized % 60).toString().padLeft(2, '0')}';
+  }
+
+  static int _workMinutesBetween({
+    required DateTime date,
+    required int startMinutes,
+    required int finishMinutes,
+  }) {
+    if (finishMinutes <= startMinutes) return 0;
+    final breakStart = CountdownHelper.breakStartMinutesForDate(date);
+    final breakEnd = breakStart + CountdownHelper.breakMinutesForDate(date);
+    final breakOverlap =
+        (finishMinutes < breakEnd ? finishMinutes : breakEnd) -
+        (startMinutes > breakStart ? startMinutes : breakStart);
+    return finishMinutes -
+        startMinutes -
+        breakOverlap.clamp(0, 24 * 60).toInt();
+  }
+
   /// Splits a Job Plan draft item into Normal and Overtime if needed.
   static List<Map<String, dynamic>> splitJobPlanItem(
     Map<String, dynamic> item,
   ) {
-    final targetHours = item['targetHours'] as double? ?? 0.0;
+    final targetHours = (item['targetHours'] as num?)?.toDouble() ?? 0.0;
     if (targetHours <= 0) return [item];
     final totalProjectHours =
         (item['totalProjectHours'] as num?)?.toDouble() ?? targetHours;
@@ -23,21 +50,11 @@ class TaskExecutionHelper {
     final startTimeStr = item['startTime'] as String;
     final finishTimeStr = item['finishTime'] as String;
 
-    final startParts = startTimeStr.split(':');
-    final startMins = int.parse(startParts[0]) * 60 + int.parse(startParts[1]);
-
-    final finishParts = finishTimeStr.split(':');
-    final finishMins =
-        int.parse(finishParts[0]) * 60 + int.parse(finishParts[1]);
+    final startMins = _parseMinutes(startTimeStr);
+    final finishMins = _parseMinutes(finishTimeStr);
 
     final threshold = CountdownHelper.normalThresholdForDate(taskDate);
     final thresholdMins = threshold.hour * 60 + threshold.minute;
-
-    final maxNormalMins = 8 * 60;
-
-    // We don't know the exact break here, but let's assume if it's > 8h target,
-    // it's already including or excluding break based on how UX works.
-    // In JobPlanPage, targetHours is the work duration.
 
     bool needsSplit = false;
     int splitMins = finishMins;
@@ -53,32 +70,33 @@ class TaskExecutionHelper {
       }
     }
 
-    // Duration-based split (target hours > 8)
-    if (!hasSeparatedProjectTarget && targetHours > 8.0) {
-      final durationSplitMins = startMins + maxNormalMins;
-      if (!needsSplit || durationSplitMins < splitMins) {
-        needsSplit = true;
-        splitMins = durationSplitMins;
-      }
-    }
-
     if (!needsSplit || splitMins >= finishMins) {
       return [item];
     }
 
-    final normalHours = (splitMins - startMins) / 60.0;
+    final normalHours =
+        _workMinutesBetween(
+          date: taskDate,
+          startMinutes: startMins,
+          finishMinutes: splitMins,
+        ) /
+        60.0;
     final otHours = targetHours - normalHours;
+
+    if (normalHours <= 0 || otHours <= 0) {
+      return [item];
+    }
 
     final normalItem = Map<String, dynamic>.from(item)
       ..['targetHours'] = normalHours
-      ..['finishTime'] =
-          '${(splitMins ~/ 60).toString().padLeft(2, '0')}:${(splitMins % 60).toString().padLeft(2, '0')}'
+      ..['finishTime'] = _formatMinutes(splitMins)
       ..['isOvertime'] = false;
 
     final otItem = Map<String, dynamic>.from(item)
       ..['draftItemId'] = '${item['draftItemId']}_ot'
       ..['targetHours'] = otHours
       ..['startTime'] = normalItem['finishTime']
+      ..['finishTime'] = finishTimeStr
       ..['isOvertime'] = true;
 
     return [normalItem, otItem];

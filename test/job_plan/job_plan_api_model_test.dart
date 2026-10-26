@@ -83,6 +83,29 @@ void main() {
     expect(plan.hasOperationalPlanId, isFalse);
   });
 
+  test('JobPlanApiModel maps actual execution window from runtime API', () {
+    final plan = JobPlanApiModel.fromJson({
+      'plan_id': 'PLAN-ACTUAL-1',
+      'core_id': 'core-1',
+      'unit_name': 'Jaguar XK120',
+      'panel_name': 'Body depan',
+      'jobdescription': 'Cleaning',
+      'task_date': '2026-09-30',
+      'planned_start_minute': 480,
+      'planned_work_minutes': 60,
+      'actual_start': '2026-09-30T08:00:00+07:00',
+      'actual_finish': '2026-09-30T09:00:00+07:00',
+      'accumulated_work_minutes': 60,
+      'actual_progress_percent': 80,
+    }).toEntity();
+
+    expect(plan.actualStart, '2026-09-30T08:00:00+07:00');
+    expect(plan.actualFinish, '2026-09-30T09:00:00+07:00');
+    expect(plan.actualTimeLabel, '08:00 - 09:00');
+    expect(plan.accumulatedMinutes, 60);
+    expect(plan.progress, 80);
+  });
+
   test('CommandMetadata carries command id and expected version only', () {
     const metadata = CommandMetadata(
       commandId: 'mobile-approval-1',

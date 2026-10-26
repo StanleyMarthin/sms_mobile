@@ -388,6 +388,15 @@ class TaskModel {
             0.0,
             targetHoursRevised,
           );
+    final resolvedTotalActualHours = totalActualHours > 0
+        ? totalActualHours
+        : actualDurationHours > 0
+        ? actualDurationHours
+        : targetHoursRevised > 0
+        ? (targetHoursRevised - remainingHours).clamp(0.0, targetHoursRevised)
+        : (actualProgressPercent != null && dailyTargetHours > 0
+              ? (actualProgressPercent / 100.0) * dailyTargetHours
+              : 0.0);
 
     final startedAt = _taskNullableString([
       executionLatest['startedAt'],
@@ -566,13 +575,7 @@ class TaskModel {
             unit['owner'] ??
             json['owner'],
       ),
-      totalActualHours: totalActualHours >= 0
-          ? totalActualHours
-          : targetHoursRevised > 0
-          ? (targetHoursRevised - remainingHours).clamp(0.0, targetHoursRevised)
-          : (actualProgressPercent != null && dailyTargetHours > 0
-                ? (actualProgressPercent / 100.0) * dailyTargetHours
-                : actualDurationHours),
+      totalActualHours: resolvedTotalActualHours,
       submittedProgressPercent: actualProgressPercent,
       hasMonitoringRecord: hasMonitoringRecord,
       isRework: _taskBool(

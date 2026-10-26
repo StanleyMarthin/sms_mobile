@@ -52,6 +52,8 @@ class JobPlan {
     this.accumulatedMinutes = 0,
     this.verifiedMinutes = 0,
     this.unverifiedMinutes = 0,
+    this.actualStart,
+    this.actualFinish,
     this.countdownTargetMinutes = 0,
     this.panelCustomNote,
     this.rejectNote,
@@ -59,6 +61,7 @@ class JobPlan {
     this.remainingHoursAlias,
     this.progress = 0,
     this.totalActualHours = 0.0,
+    this.monitoringHistory = const [],
   });
 
   final String planId;
@@ -104,6 +107,8 @@ class JobPlan {
   final int accumulatedMinutes;
   final int verifiedMinutes;
   final int unverifiedMinutes;
+  final String? actualStart;
+  final String? actualFinish;
   final int countdownTargetMinutes;
   final String? panelCustomNote;
   final String? rejectNote;
@@ -111,6 +116,7 @@ class JobPlan {
   final String? remainingHoursAlias;
   final int progress;
   final double totalActualHours;
+  final List<JobPlanMonitoringEntry> monitoringHistory;
 
   String get id => planId;
 
@@ -151,6 +157,15 @@ class JobPlan {
   }
 
   String get scheduleTimeLabel => '$startTime - $finishTime';
+
+  String get actualTimeLabel {
+    final start = _clockLabel(actualStart);
+    final finish = _clockLabel(actualFinish);
+    if (start.isEmpty && finish.isEmpty) return '-';
+    if (start.isEmpty) return '- - $finish';
+    if (finish.isEmpty) return '$start - -';
+    return '$start - $finish';
+  }
 
   JobPlan copyWith({
     String? unitName,
@@ -205,6 +220,8 @@ class JobPlan {
       accumulatedMinutes: accumulatedMinutes,
       verifiedMinutes: verifiedMinutes,
       unverifiedMinutes: unverifiedMinutes,
+      actualStart: actualStart,
+      actualFinish: actualFinish,
       countdownTargetMinutes: countdownTargetMinutes,
       panelCustomNote: panelCustomNote,
       rejectNote: rejectNote,
@@ -212,8 +229,33 @@ class JobPlan {
       remainingHoursAlias: remainingHoursAlias,
       progress: progress,
       totalActualHours: totalActualHours,
+      monitoringHistory: monitoringHistory,
     );
   }
+
+  static String _clockLabel(String? value) {
+    final text = value?.trim() ?? '';
+    if (text.isEmpty) return '';
+    if (text.contains('T')) {
+      final time = text.split('T').last;
+      return time.length >= 5 ? time.substring(0, 5) : time;
+    }
+    return text.length >= 5 ? text.substring(0, 5) : text;
+  }
+}
+
+class JobPlanMonitoringEntry {
+  const JobPlanMonitoringEntry({
+    required this.sequence,
+    this.time,
+    this.progress,
+    this.note,
+  });
+
+  final int sequence;
+  final String? time;
+  final int? progress;
+  final String? note;
 }
 
 class CommandMetadata {

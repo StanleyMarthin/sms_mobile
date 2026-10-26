@@ -133,6 +133,22 @@ class TaskExecutionDetailSheet extends StatelessWidget {
     );
   }
 
+  String _readableMetric(String? value, {String fallback = '-'}) {
+    final text = value?.trim() ?? '';
+    if (text.isEmpty || text == '-') return fallback;
+    return text;
+  }
+
+  String _sessionDurationText() {
+    final duration = _readableMetric(actualDuration);
+    if (duration != '-') return duration;
+
+    final accumulated = _readableMetric(actualWorkedTotal);
+    if (accumulated != '-') return accumulated;
+
+    return progress >= 100 ? '0m' : '-';
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -224,16 +240,17 @@ class TaskExecutionDetailSheet extends StatelessWidget {
                   if (planTotalDuration != null &&
                       planTotalDuration!.isNotEmpty)
                     _row('Target Total', planTotalDuration!),
-                  if (planRemainingDuration != null &&
-                      planRemainingDuration!.isNotEmpty)
-                    _row('Sisa Target', planRemainingDuration!),
+                  _row(
+                    'Sisa Target',
+                    _readableMetric(planRemainingDuration, fallback: '0m'),
+                  ),
 
                   SizedBox(height: 8),
 
-                  _sectionHeader('AKTUAL (REALTIME)'),
+                  _sectionHeader('AKTUAL'),
                   _row('Mulai', actualStartTime),
                   _row('Selesai', actualFinishTime),
-                  _row('Durasi Sesi', actualDuration),
+                  _row('Durasi Sesi', _sessionDurationText()),
                   if (actualWorkedTotal != null &&
                       actualWorkedTotal!.isNotEmpty)
                     _row('Akumulasi', actualWorkedTotal!),
@@ -244,15 +261,11 @@ class TaskExecutionDetailSheet extends StatelessWidget {
                     _sectionHeader('RIWAYAT MONITORING'),
                     ...checkpoints.map((cp) => _checkpointRow(cp)),
                   ],
-
-                  if (actions != null) ...[
-                    SizedBox(height: 20),
-                    actions!,
-                  ],
                 ],
               ),
             ),
           ),
+          if (actions != null) ...[SizedBox(height: 16), actions!],
         ],
       ),
     );
@@ -334,6 +347,8 @@ class TaskExecutionDetailSheet extends StatelessWidget {
   }
 
   Widget _checkpointRow(Map<String, dynamic> cp) {
+    final note = (cp['note'] ?? '').toString().trim();
+
     return Padding(
       padding: EdgeInsets.only(bottom: 10),
       child: Row(
@@ -353,7 +368,7 @@ class TaskExecutionDetailSheet extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Sesi ${cp['session']} • ${cp['time']}',
+                  '${cp['time']} (${cp['progress']}%)',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -361,12 +376,20 @@ class TaskExecutionDetailSheet extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  'Progress: ${cp['progress']}% • ${cp['status']}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AppColors.textMuted,
-                  ),
+                  'Monitoring ${cp['session']} • ${cp['status']}',
+                  style: TextStyle(fontSize: 11, color: AppColors.textMuted),
                 ),
+                if (note.isNotEmpty) ...[
+                  SizedBox(height: 4),
+                  Text(
+                    note,
+                    style: TextStyle(
+                      fontSize: 11,
+                      height: 1.35,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

@@ -380,5 +380,42 @@ void main() {
       expect(entity.task.targetFinishTime, '10:00');
       expect(entity.progressPercent, 80);
     });
+
+    test('keeps management checkpoint note and local role label visible', () {
+      final model = ViewTaskModel.fromJson({
+        'planDailyId': 'pd-view-4',
+        'status': 'PROSES',
+        'division': {'divisionId': 'div-1', 'divisionName': 'INTERIOR'},
+        'unit': {'unitId': 'car-1', 'unitName': 'FERRARI F355'},
+        'employee': {'employeeId': 'emp-1', 'employeeName': 'HARIS'},
+        'task': {
+          'namaPanel': 'DASHBOARD',
+          'jobName': 'ASSEMBLY',
+          'description': 'Pasang dashboard',
+          'startTime': '08:00',
+          'targetFinishTime': '10:00',
+        },
+        'checkpointHistory': [
+          {
+            'sessionNumber': 1,
+            'time': '09:00',
+            'progress': 60,
+            'status': 'monitoring',
+            'actorRole': 'Kepala Divisi Interior',
+            'actorName': 'RUHIAT',
+            'note': 'Rapihkan gap panel kanan.',
+          },
+        ],
+      });
+
+      final entity = model.toEntity();
+      expect(entity.managementCheckpointHistory, hasLength(1));
+      expect(entity.managementCheckpointHistory.first.checkpointTime, '09:00');
+      expect(entity.managementCheckpointHistory.first.progress, 60);
+      expect(
+        entity.managementCheckpointHistory.first.note,
+        'Rapihkan gap panel kanan.',
+      );
+    });
   });
 }

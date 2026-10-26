@@ -318,6 +318,8 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
             : null,
         expectedVersion: task?.version,
         v2Action: _v2StartAction(task),
+        plannedStartMinute: _v2ResumeStartMinute(task),
+        plannedWorkMinutes: _v2ResumeWorkMinutes(task),
       ),
     );
 
@@ -443,6 +445,8 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
               : null,
           expectedVersion: task.version,
           v2Action: _v2StartAction(task),
+          plannedStartMinute: _v2ResumeStartMinute(task),
+          plannedWorkMinutes: _v2ResumeWorkMinutes(task),
         ),
       );
 
@@ -799,6 +803,27 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
 
   String _v2StartAction(TaskEntity? task) {
     return task?.canResume == true ? 'resume' : 'start';
+  }
+
+  int? _v2ResumeStartMinute(TaskEntity? task) {
+    if (task?.canResume != true) return null;
+    final now = DateTime.now();
+    return (now.hour * 60) + now.minute;
+  }
+
+  int? _v2ResumeWorkMinutes(TaskEntity? task) {
+    if (task?.canResume != true) return null;
+    final targetMinutes = (task!.dailyTargetHours * 60).round();
+    final remainingFromTarget = targetMinutes - task.accumulatedMinutes;
+    if (remainingFromTarget > 0) return remainingFromTarget;
+
+    final fallbackMinutes =
+        ((task.remainingHours > 0
+                    ? task.remainingHours
+                    : task.dailyTargetHours) *
+                60)
+            .round();
+    return fallbackMinutes > 0 ? fallbackMinutes : 1;
   }
 
   List<TaskEntity> _updateTaskInList(

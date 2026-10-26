@@ -150,6 +150,22 @@ void main() {
     expect(entries.single.item.id, 12);
   });
 
+  test('uses checked catalog count to calculate panel survey progress', () {
+    final summaries = UnitPreparationCatalogHelper.panelSummaries([
+      CatalogReference.fromJson({
+        'id': 40,
+        'component_name': 'BODY',
+        'panel_name': 'FRONT DOOR LH',
+        'item_count': 10,
+        'surveyed_count': 7,
+      }),
+    ], 'BODY');
+
+    expect(summaries.single.partCount, 10);
+    expect(summaries.single.doneCount, 7);
+    expect(summaries.single.surveyPercent, 70);
+  });
+
   test('global catalog search returns hierarchy labels', () {
     final entries = UnitPreparationCatalogHelper.globalCatalogSearch(
       UnitPreparationCatalogHelper.buildSearchEntries(references),
@@ -349,7 +365,7 @@ void main() {
     );
     expect(
       UnitPreparationCatalogHelper.surveyStatusLabel('DRAFT'),
-      'Belum didata',
+      'Sudah dicek',
     );
     expect(
       UnitPreparationCatalogHelper.surveyStatusLabel('CONFIRMED'),

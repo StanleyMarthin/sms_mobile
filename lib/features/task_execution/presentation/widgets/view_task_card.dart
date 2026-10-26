@@ -45,6 +45,11 @@ String _formatHoursWithDayAlias(double hours) {
   return '$compact ($dayText hari)';
 }
 
+String _formatRemainingHoursLabel(double hours) {
+  if (hours <= 0) return '0m';
+  return _formatHoursWithDayAlias(hours);
+}
+
 String _estimateLabel(TaskDetail detail) {
   if (detail.targetHours > 0) {
     return _formatMinutesLabel((detail.targetHours * 60).round());
@@ -69,6 +74,30 @@ String _jobTitle(ViewTaskEntity task) {
   return task.task.jobName.trim().isNotEmpty ? task.task.jobName : '-';
 }
 
+String _panelLabel(ViewTaskEntity task) {
+  final panel = task.task.namaPanel.trim();
+  return panel.isNotEmpty ? panel : '-';
+}
+
+String _planTimeLine(ViewTaskEntity task) {
+  final estimate = _estimateLabel(task.task);
+  return '${task.task.startTime} - ${task.task.targetFinishTime} | $estimate';
+}
+
+String _monitoringLine(ViewTaskEntity task) {
+  final logs = task.managementCheckpointHistory.take(3).toList();
+  if (logs.isEmpty) return 'Monitoring: belum ada';
+  return logs
+      .map((session) => '${session.checkpointTime} (${session.progress}%)')
+      .join(' | ');
+}
+
+String _readableText(String value, {String fallback = '-'}) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty || trimmed == '-') return fallback;
+  return trimmed;
+}
+
 String _firstActualStartLabel(List<TaskCheckpointSession> history) {
   final ordered = List<TaskCheckpointSession>.from(history)
     ..sort((a, b) => a.sessionNumber.compareTo(b.sessionNumber));
@@ -81,6 +110,20 @@ String _firstActualStartLabel(List<TaskCheckpointSession> history) {
     }
   }
   return '--:--';
+}
+
+String _actualDurationLabel(ViewTaskEntity task) {
+  final start = _clockToMinutes(_firstActualStartLabel(task.checkpointHistory));
+  final finish = _clockToMinutes(
+    _lastActualFinishLabel(task.checkpointHistory),
+  );
+  if (start != null && finish != null && finish > start) {
+    return _formatMinutesLabel(finish - start);
+  }
+  if (task.hoursUsed > 0) {
+    return _formatMinutesLabel((task.hoursUsed * 60).round());
+  }
+  return '-';
 }
 
 String _lastActualFinishLabel(List<TaskCheckpointSession> history) {
@@ -138,10 +181,6 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
     final task = widget.task;
     final managementHistory = task.managementCheckpointHistory;
 
-    final lastCp = task.checkpointHistory.isNotEmpty
-        ? task.checkpointHistory.last
-        : null;
-
     final isDone = task.isDone || task.progressPercent >= 100;
 
     // FILTER: Hanya tampilkan sesi monitoring dari level manajemen (bukan lapangan/op)
@@ -155,6 +194,7 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
                     'time': managementHistory.last.checkpointTime,
                     'progress': 100,
                     'status': 'Selesai',
+                    'note': managementHistory.last.note,
                   },
                 ]
               : [])
@@ -165,6 +205,7 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
                   'time': cp.checkpointTime,
                   'progress': cp.progress,
                   'status': cp.jobStatusLabel,
+                  'note': cp.note,
                 },
               )
               .toList();
@@ -183,14 +224,14 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
       planFinishTime: task.task.targetFinishTime,
       planDuration: _formatHoursWithDayAlias(task.dailyTargetHours),
       planTotalDuration: _formatHoursWithDayAlias(task.targetHoursTotal),
-      planRemainingDuration: _formatHoursWithDayAlias(task.remainingHours),
+      planRemainingDuration: _formatRemainingHoursLabel(task.remainingHours),
       actualStartTime: task.checkpointHistory.isNotEmpty
           ? _firstActualStartLabel(task.checkpointHistory)
           : '--:--',
       actualFinishTime: task.checkpointHistory.isNotEmpty
           ? _lastActualFinishLabel(task.checkpointHistory)
           : '--:--',
-      actualDuration: lastCp?.workedDurationLabel ?? '-',
+      actualDuration: _actualDurationLabel(task),
       actualWorkedTotal: _formatHoursWithDayAlias(task.hoursUsed),
       progress: task.progressPercent.toDouble(),
       status: task.status,
@@ -205,9 +246,6 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
   Widget build(BuildContext context) {
     final task = widget.task;
     final managementHistory = task.managementCheckpointHistory;
-    final lastMonitorTime = managementHistory.isNotEmpty
-        ? managementHistory.last.checkpointTime
-        : null;
     final currentProgress = task.progressPercent;
 
     return AnimatedContainer(
@@ -231,87 +269,67 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
                 widget.onTap?.call();
               },
               child: Padding(
-                padding: EdgeInsets.fromLTRB(12, 10, 12, 10),
-                child: Row(
+                padding: EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (widget.showEmployee) ...[
-                            Text(
-                              task.employee.employeeName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.gold,
-                              ),
-                            ),
-                            SizedBox(height: 4),
-                          ],
-                          Row(
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                child: Text(
-                                  task.task.namaPanel,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppColors.textPrimary,
-                                  ),
+                              Text(
+                                _readableText(task.unit.unitName),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  height: 1.2,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.textPrimary,
                                 ),
                               ),
-                              SizedBox(width: 8),
-                              _statusPill(currentProgress),
+                              SizedBox(height: 4),
+                              Text(
+                                _readableText(task.division.divisionName),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.gold,
+                                ),
+                              ),
                             ],
                           ),
-                          SizedBox(height: 4),
-                          Text(
-                            _jobTitle(task),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AppColors.textSecondary,
-                              height: 1.35,
-                            ),
-                          ),
-                          if (task.task.note.isNotEmpty) ...[
-                            SizedBox(height: 2),
-                            Text(
-                              task.task.note,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: AppColors.gold,
-                                fontStyle: FontStyle.italic,
-                              ),
-                            ),
-                          ],
-                          SizedBox(height: 5),
-                          Text(
-                            _summaryLine(task, lastMonitorTime),
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: AppColors.textMuted,
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
+                        ),
+                        SizedBox(width: 10),
+                        _statusPill(currentProgress),
+                      ],
                     ),
-                    SizedBox(width: 8),
-                    Icon(
-                      _isExpanded
-                          ? Icons.keyboard_arrow_up_rounded
-                          : Icons.keyboard_arrow_down_rounded,
-                      color: AppColors.textDisabled,
+                    SizedBox(height: 10),
+                    if (widget.showEmployee) ...[
+                      _labelLine(
+                        'PIC',
+                        task.employee.employeeName,
+                        isStrong: true,
+                      ),
+                      SizedBox(height: 5),
+                    ],
+                    _labelLine('Panel/part', _panelLabel(task)),
+                    SizedBox(height: 5),
+                    _labelLine('Jobdesc', _jobTitle(task), isStrong: true),
+                    if (task.task.note.isNotEmpty) ...[
+                      SizedBox(height: 5),
+                      _labelLine('Instruksi', task.task.note),
+                    ],
+                    SizedBox(height: 10),
+                    _metaBlock(
+                      planText: _planTimeLine(task),
+                      monitoringText: _monitoringLine(task),
+                      hasMonitoring: managementHistory.isNotEmpty,
                     ),
                   ],
                 ),
@@ -320,12 +338,12 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
             if (_isExpanded) ...[
               Divider(height: 1, color: AppColors.border),
               Padding(
-                padding: EdgeInsets.fromLTRB(12, 10, 12, 12),
+                padding: EdgeInsets.fromLTRB(14, 10, 14, 12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Progress $currentProgress% • ${task.task.startTime} - ${task.task.targetFinishTime} • ${managementHistory.length}/${task.maxCheckpointSessions} sesi',
+                      'Progress $currentProgress% • ${managementHistory.length}/${task.maxCheckpointSessions} monitoring',
                       style: TextStyle(
                         fontSize: 11,
                         color: AppColors.textMuted,
@@ -355,14 +373,91 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
     );
   }
 
-  String _summaryLine(ViewTaskEntity task, String? lastMonitorTime) {
-    final sections = <String>[
-      'Target ${_estimateLabel(task.task)}',
-      '${task.task.startTime} - ${task.task.targetFinishTime}',
-      if (widget.showDivision) task.division.divisionName,
-      lastMonitorTime == null ? 'Belum monitoring' : 'Cek $lastMonitorTime',
-    ];
-    return sections.join(' • ');
+  Widget _labelLine(String label, String value, {bool isStrong = false}) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 74,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textMuted,
+            ),
+          ),
+        ),
+        SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            _readableText(value),
+            maxLines: label == 'Instruksi' ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              fontWeight: isStrong ? FontWeight.w800 : FontWeight.w600,
+              color: isStrong ? AppColors.textPrimary : AppColors.textSecondary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _metaBlock({
+    required String planText,
+    required String monitoringText,
+    required bool hasMonitoring,
+  }) {
+    final monitoringColor = hasMonitoring
+        ? AppColors.gold
+        : AppColors.textMuted;
+
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.borderSubtle),
+      ),
+      child: Column(
+        children: [
+          _metaRow(Icons.schedule_rounded, planText),
+          SizedBox(height: 6),
+          _metaRow(
+            Icons.fact_check_outlined,
+            monitoringText,
+            color: monitoringColor,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _metaRow(IconData icon, String value, {Color? color}) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 14, color: color ?? AppColors.textMuted),
+        SizedBox(width: 7),
+        Expanded(
+          child: Text(
+            value,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.35,
+              fontWeight: FontWeight.w600,
+              color: color ?? AppColors.textMuted,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _statusPill(int progress) {
@@ -484,10 +579,7 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
                   SizedBox(width: 8),
                   Text(
                     session.jobStatusLabel,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textMuted,
-                    ),
+                    style: TextStyle(fontSize: 11, color: AppColors.textMuted),
                   ),
                   if (widget.onCheckpointTap != null) ...[
                     SizedBox(width: 4),

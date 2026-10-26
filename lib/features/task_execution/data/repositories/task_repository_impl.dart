@@ -177,6 +177,8 @@ class TaskRepositoryImpl implements TaskRepository {
     String? commandId,
     int? expectedVersion,
     String? v2Action,
+    int? plannedStartMinute,
+    int? plannedWorkMinutes,
   }) async {
     try {
       /// Call data source to start job on backend
@@ -193,6 +195,8 @@ class TaskRepositoryImpl implements TaskRepository {
         commandId: commandId,
         expectedVersion: expectedVersion,
         v2Action: v2Action,
+        plannedStartMinute: plannedStartMinute,
+        plannedWorkMinutes: plannedWorkMinutes,
       );
 
       /// Convert model to entity and return success

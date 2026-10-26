@@ -25,7 +25,7 @@ class RemoteUnitPreparationDatasource {
 
   Future<List<UnitPreparationUnit>> getUnits() async {
     final response = await apiClient.get(
-      ApiEndpoints.countdown,
+      ApiEndpoints.catalogUnits,
       queryParameters: {'user_id': _userId},
     );
     final rows = response.data is List ? response.data as List<dynamic> : [];

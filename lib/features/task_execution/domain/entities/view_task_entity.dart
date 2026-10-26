@@ -11,25 +11,67 @@ import 'package:equatable/equatable.dart';
 
 bool _isManagementCheckpointRole(String role) {
   final normalized = role.trim().toLowerCase();
+  final compact = normalized
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+      .replaceAll(RegExp(r'_+'), '_')
+      .replaceAll(RegExp(r'^_|_$'), '');
+  final words = normalized
+      .split(RegExp(r'[^a-z0-9]+'))
+      .where((word) => word.isNotEmpty);
+
+  if (words.any(
+    (word) => {
+      'kd',
+      'qa',
+      'adv',
+      'pm',
+      'mp',
+      'kp',
+      'mo',
+      'admin',
+      'advisor',
+      'management',
+      'manager',
+      'kepala',
+      'ketua',
+      'supervisor',
+      'spv',
+    }.contains(word),
+  )) {
+    return true;
+  }
+
   return switch (normalized) {
-    'kd' ||
-    'ketua_divisi' ||
-    'kepala_divisi' ||
-    'adv' ||
-    'advisor' ||
-    'kp' ||
-    'project_head' ||
-    'kepala_project' ||
-    'mp' ||
-    'pm' ||
-    'manager_produksi' ||
-    'kepala_produksi' ||
-    'manager_operational' ||
-    'mo' ||
-    'admin' ||
-    'management' => true,
-    _ => false,
-  };
+        'kd' ||
+        'qa' ||
+        'ketua_divisi' ||
+        'kepala_divisi' ||
+        'adv' ||
+        'advisor' ||
+        'kp' ||
+        'project_head' ||
+        'kepala_project' ||
+        'mp' ||
+        'pm' ||
+        'manager_produksi' ||
+        'kepala_produksi' ||
+        'manager_operational' ||
+        'mo' ||
+        'admin' ||
+        'management' => true,
+        _ => false,
+      } ||
+      switch (compact) {
+        'kd' ||
+        'qa' ||
+        'ketua_divisi' ||
+        'kepala_divisi' ||
+        'kepala_project' ||
+        'manager_produksi' ||
+        'manager_operational' ||
+        'quality_assurance' => true,
+        _ => false,
+      };
 }
 
 /// Division info nested in the task response.
@@ -121,6 +163,7 @@ class TaskCheckpointSession extends Equatable {
   final String jobStatus;
   final String actorRole;
   final String actorName;
+  final String note;
   final List<TaskCheckpointReviewer> reviewers;
 
   const TaskCheckpointSession({
@@ -132,6 +175,7 @@ class TaskCheckpointSession extends Equatable {
     required this.jobStatus,
     required this.actorRole,
     required this.actorName,
+    this.note = '',
     this.reviewers = const [],
   });
 
@@ -204,6 +248,7 @@ class TaskCheckpointSession extends Equatable {
     jobStatus,
     actorRole,
     actorName,
+    note,
     reviewers,
   ];
 }
@@ -334,6 +379,7 @@ class ViewTaskEntity extends Equatable {
 
   bool get hasRemainingCheckpointSessions =>
       !isCheckpointFlowFinished &&
+      progressPercent < 100 &&
       managementCheckpointHistory.length < maxCheckpointSessions;
 
   int get nextCheckpointSession => managementCheckpointHistory.length + 1;

@@ -116,6 +116,9 @@ class WorkOrder extends Equatable {
   final String? requestDate;
   final String? approvalDate;
   final String? notes;
+  final String? issueNote;
+  final String? mediaUrl;
+  final String? mediaType;
 
   /// PIC/Pelaksana yang dipilih KD Target
   final String? picId;
@@ -146,6 +149,9 @@ class WorkOrder extends Equatable {
     this.requestDate,
     this.approvalDate,
     this.notes,
+    this.issueNote,
+    this.mediaUrl,
+    this.mediaType,
     this.picId,
     this.picName,
     this.accAdvisor = false,
@@ -209,6 +215,9 @@ class WorkOrder extends Equatable {
     String? requestDate,
     String? approvalDate,
     String? notes,
+    String? issueNote,
+    String? mediaUrl,
+    String? mediaType,
     String? picId,
     String? picName,
     bool? accAdvisor,
@@ -235,6 +244,9 @@ class WorkOrder extends Equatable {
       requestDate: requestDate ?? this.requestDate,
       approvalDate: approvalDate ?? this.approvalDate,
       notes: notes ?? this.notes,
+      issueNote: issueNote ?? this.issueNote,
+      mediaUrl: mediaUrl ?? this.mediaUrl,
+      mediaType: mediaType ?? this.mediaType,
       picId: picId ?? this.picId,
       picName: picName ?? this.picName,
       accAdvisor: accAdvisor ?? this.accAdvisor,
@@ -249,5 +261,7 @@ class WorkOrder extends Equatable {
     status,
     currentStage,
     estimatedHours,
+    issueNote,
+    mediaUrl,
   ];
 }

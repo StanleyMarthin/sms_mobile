@@ -116,6 +116,12 @@ class JobPlanApiModel {
             'unverifiedWorkMinutes',
           ) ??
           0,
+      actualStart: _string(['actualStart', 'actual_start', 'actualStartTime']),
+      actualFinish: _string([
+        'actualFinish',
+        'actual_finish',
+        'actualFinishTime',
+      ]),
       countdownTargetMinutes:
           _int(
             'countdownTargetMinutes',
@@ -123,8 +129,28 @@ class JobPlanApiModel {
             'targetMinutes',
           ) ??
           0,
+      progress:
+          _int('progress', 'actual_progress_percent', 'progressSeen') ?? 0,
+      monitoringHistory: _monitoringHistory(),
       note: _string(['note']),
     );
+  }
+
+  List<JobPlanMonitoringEntry> _monitoringHistory() {
+    final raw = json['monitoringHistory'] ?? json['monitoring_history'];
+    if (raw is! List) return const [];
+    final entries = <JobPlanMonitoringEntry>[];
+    for (final item in raw.whereType<Map>()) {
+      entries.add(
+        JobPlanMonitoringEntry(
+          sequence: _readInt(item['sequence']) ?? entries.length + 1,
+          time: item['time']?.toString(),
+          progress: _readInt(item['progress']),
+          note: item['note']?.toString(),
+        ),
+      );
+    }
+    return entries;
   }
 
   String _string(List<String> keys, {String fallback = ''}) {
@@ -148,6 +174,11 @@ class JobPlanApiModel {
       if (parsed != null) return parsed;
     }
     return null;
+  }
+
+  int? _readInt(Object? value) {
+    if (value is num) return value.round();
+    return int.tryParse(value?.toString() ?? '');
   }
 
   double _hours(String first, String second) {

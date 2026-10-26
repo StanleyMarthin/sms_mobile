@@ -132,6 +132,7 @@ class TaskCheckpointSessionModel {
   final String jobStatus;
   final String actorRole;
   final String actorName;
+  final String note;
   final List<TaskCheckpointReviewerModel> reviewers;
 
   TaskCheckpointSessionModel({
@@ -143,6 +144,7 @@ class TaskCheckpointSessionModel {
     required this.jobStatus,
     required this.actorRole,
     required this.actorName,
+    this.note = '',
     this.reviewers = const [],
   });
 
@@ -198,6 +200,7 @@ class TaskCheckpointSessionModel {
       ).toUpperCase(),
       actorRole: json['actorRole'] as String? ?? 'kd',
       actorName: json['actorName'] as String? ?? 'SYSTEM',
+      note: note,
       reviewers: reviewerItems.isNotEmpty
           ? reviewerItems
           : (legacyValidated && legacyRole != null && legacyName != null)
@@ -215,6 +218,7 @@ class TaskCheckpointSessionModel {
     'jobStatus': jobStatus,
     'actorRole': actorRole,
     'actorName': actorName,
+    'note': note,
     'isValidated': reviewers.isNotEmpty,
     'reviewers': reviewers.map((item) => item.toJson()).toList(),
   };
@@ -228,6 +232,7 @@ class TaskCheckpointSessionModel {
     jobStatus: jobStatus,
     actorRole: actorRole,
     actorName: actorName,
+    note: note,
     reviewers: reviewers.map((item) => item.toEntity()).toList(),
   );
 }
@@ -279,10 +284,7 @@ class TaskDivisionModel {
   final String divisionId;
   final String divisionName;
 
-  TaskDivisionModel({
-    required this.divisionId,
-    required this.divisionName,
-  });
+  TaskDivisionModel({required this.divisionId, required this.divisionName});
 
   factory TaskDivisionModel.fromJson(Map<String, dynamic> json) {
     return TaskDivisionModel(
@@ -324,10 +326,7 @@ class TaskEmployeeModel {
   final String employeeId;
   final String employeeName;
 
-  TaskEmployeeModel({
-    required this.employeeId,
-    required this.employeeName,
-  });
+  TaskEmployeeModel({required this.employeeId, required this.employeeName});
 
   factory TaskEmployeeModel.fromJson(Map<String, dynamic> json) {
     return TaskEmployeeModel(
@@ -540,8 +539,7 @@ class ViewTaskModel {
 
   factory ViewTaskModel.fromJson(Map<String, dynamic> json) {
     final taskJson = json['task'] as Map<String, dynamic>? ?? {};
-    final planDailyJson =
-        json['planDaily'] as Map<String, dynamic>? ?? {};
+    final planDailyJson = json['planDaily'] as Map<String, dynamic>? ?? {};
     final cumulativeJson =
         json['countdownCumulative'] as Map<String, dynamic>? ?? {};
     final checkpointItems =

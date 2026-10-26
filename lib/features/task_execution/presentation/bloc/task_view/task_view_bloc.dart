@@ -166,6 +166,7 @@ class TaskViewBloc extends Bloc<TaskViewEvent, TaskViewState> {
       progress: event.progress,
       checkpointTime: event.checkpointTime,
       jobStatus: event.jobStatus,
+      note: event.note,
     );
 
     await result.fold(
@@ -213,6 +214,7 @@ class TaskViewBloc extends Bloc<TaskViewEvent, TaskViewState> {
       progress: event.progress,
       checkpointTime: event.checkpointTime,
       jobStatus: event.jobStatus,
+      note: event.note,
     );
 
     await result.fold(

@@ -137,6 +137,9 @@ void main() {
                 accumulatedMinutes: 720,
                 verifiedMinutes: 600,
                 unverifiedMinutes: 120,
+                actualStart: '2026-09-15T08:00:00+07:00',
+                actualFinish: '2026-09-15T12:00:00+07:00',
+                progress: 80,
               ),
               JobPlan(
                 planId: 'plan-2',
@@ -172,11 +175,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Worked: 12 jam'), findsOneWidget);
-      expect(find.text('Verified: 10 jam'), findsOneWidget);
-      expect(find.text('Pending: 2 jam'), findsOneWidget);
+      expect(find.text('1 rencana'), findsOneWidget);
+      expect(find.text('Durasi: 12 jam'), findsOneWidget);
+      expect(find.text('Terverifikasi: 10 jam'), findsOneWidget);
+      expect(find.text('Belum diverifikasi: 2 jam'), findsOneWidget);
+      expect(
+        find.textContaining('Monitoring 1: 08:00 - 12:00 | 12 jam (80%)'),
+        findsOneWidget,
+      );
       expect(find.text('No Pending Panel'), findsNothing);
-      expect(find.text('VERIFY'), findsOneWidget);
+      expect(find.text('Verifikasi monitoring'), findsOneWidget);
     },
   );
 }

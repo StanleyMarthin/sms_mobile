@@ -62,6 +62,7 @@ abstract class ApiEndpoints {
   // ── Work Orders (sm_wo) ──────────────────────────────────
   // POST action=create|approve|reject
   static String get workOrders => '$_woBase/wo';
+  static String get workOrderUploadTicket => '$_woBase/wo/upload-ticket';
   // POST action=request-dl|approve-dl|reject-dl|request-hours|...
   static String get workOrderExtensions => '$_woBase/wo/extensions';
   // GET detail by ID
@@ -79,6 +80,7 @@ abstract class ApiEndpoints {
   static String get countdown => '$_countdownBase/countdown';
   static String get countdownAction => '$_countdownBase/countdown/action';
   static String get countdownRevision => '$_countdownBase/countdown/revision';
+  static String get catalogUnits => '$_countdownBase/units/catalog';
   static String unitCatalog(String unitId) =>
       '$_countdownBase/units/$unitId/catalog';
   static String unitCatalogReference(String unitId, int referenceId) =>

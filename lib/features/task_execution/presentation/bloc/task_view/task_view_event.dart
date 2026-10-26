@@ -74,6 +74,7 @@ class SaveTaskCheckpoint extends TaskViewEvent {
   final int progress;
   final String checkpointTime;
   final String jobStatus;
+  final String? note;
 
   const SaveTaskCheckpoint({
     required this.planDailyId,
@@ -82,17 +83,19 @@ class SaveTaskCheckpoint extends TaskViewEvent {
     required this.progress,
     required this.checkpointTime,
     required this.jobStatus,
+    this.note,
   });
 
   @override
   List<Object?> get props => [
-        planDailyId,
-        startWorkTime,
-        finishWorkTime,
-        progress,
-        checkpointTime,
-        jobStatus,
-      ];
+    planDailyId,
+    startWorkTime,
+    finishWorkTime,
+    progress,
+    checkpointTime,
+    jobStatus,
+    note,
+  ];
 }
 
 class UpdateTaskCheckpointSession extends TaskViewEvent {
@@ -103,6 +106,7 @@ class UpdateTaskCheckpointSession extends TaskViewEvent {
   final int progress;
   final String checkpointTime;
   final String jobStatus;
+  final String? note;
 
   const UpdateTaskCheckpointSession({
     required this.planDailyId,
@@ -112,18 +116,20 @@ class UpdateTaskCheckpointSession extends TaskViewEvent {
     required this.progress,
     required this.checkpointTime,
     required this.jobStatus,
+    this.note,
   });
 
   @override
   List<Object?> get props => [
-        planDailyId,
-        sessionNumber,
-        startWorkTime,
-        finishWorkTime,
-        progress,
-        checkpointTime,
-        jobStatus,
-      ];
+    planDailyId,
+    sessionNumber,
+    startWorkTime,
+    finishWorkTime,
+    progress,
+    checkpointTime,
+    jobStatus,
+    note,
+  ];
 }
 
 class ValidateCheckpointSession extends TaskViewEvent {
@@ -143,10 +149,7 @@ class ValidateTaskFinal extends TaskViewEvent {
   final String planDailyId;
   final String note;
 
-  const ValidateTaskFinal({
-    required this.planDailyId,
-    required this.note,
-  });
+  const ValidateTaskFinal({required this.planDailyId, required this.note});
 
   @override
   List<Object?> get props => [planDailyId, note];

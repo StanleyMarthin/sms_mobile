@@ -23,6 +23,7 @@ abstract class ViewTaskDataSource {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   });
 
   Future<ViewTaskModel> updateCheckpointSession({
@@ -33,6 +34,7 @@ abstract class ViewTaskDataSource {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   });
 
   Future<ViewTaskModel> validateCheckpointSession({

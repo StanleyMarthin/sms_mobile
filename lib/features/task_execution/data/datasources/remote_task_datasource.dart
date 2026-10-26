@@ -199,6 +199,8 @@ abstract class RemoteTaskDataSource {
     String? commandId,
     int? expectedVersion,
     String? v2Action,
+    int? plannedStartMinute,
+    int? plannedWorkMinutes,
   });
 
   /// Finishes job execution and unlocks the panel.

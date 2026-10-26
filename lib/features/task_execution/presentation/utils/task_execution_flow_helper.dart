@@ -7,8 +7,6 @@ Side Effects: Tidak ada; seluruh fungsi bersifat pure/in-memory.
 */
 import 'package:flutter/material.dart';
 
-import '../../../countdown/presentation/utils/countdown_helper.dart';
-
 class TaskExecutionWorkedHoursBreakdown {
   TaskExecutionWorkedHoursBreakdown({
     required this.normalHours,
@@ -110,16 +108,15 @@ class TaskExecutionFlowHelper {
       );
     }
 
-    final thresholdTime = CountdownHelper.normalThresholdForDate(startDt);
-    final thresholdDt = DateTime(
+    final activationDt = DateTime(
       startDt.year,
       startDt.month,
       startDt.day,
-      thresholdTime.hour,
-      thresholdTime.minute,
+      18,
+      0,
     );
 
-    if (!finishDt.isAfter(thresholdDt) && totalWorkedHours <= 8) {
+    if (finishDt.isBefore(activationDt)) {
       return TaskExecutionWorkedHoursBreakdown(
         normalHours: totalWorkedHours,
         overtimeHours: 0,
@@ -127,7 +124,15 @@ class TaskExecutionFlowHelper {
       );
     }
 
-    if (!thresholdDt.isAfter(startDt)) {
+    final overtimeStartDt = DateTime(
+      startDt.year,
+      startDt.month,
+      startDt.day,
+      17,
+      0,
+    );
+
+    if (!overtimeStartDt.isAfter(startDt)) {
       return TaskExecutionWorkedHoursBreakdown(
         normalHours: 0,
         overtimeHours: totalWorkedHours,
@@ -135,25 +140,15 @@ class TaskExecutionFlowHelper {
       );
     }
 
-    var splitDt = finishDt;
-    if (finishDt.isAfter(thresholdDt)) {
-      splitDt = thresholdDt;
-    }
-
-    final durationSplitDt = startDt.add(
-      Duration(minutes: (8 * 60) + breakDurationMinutes),
+    final totalWorkedMinutes = (totalWorkedHours * 60).round();
+    final overtimeMinutes = finishDt
+        .difference(overtimeStartDt)
+        .inMinutes
+        .clamp(0, totalWorkedMinutes);
+    final normalMinutes = (totalWorkedMinutes - overtimeMinutes).clamp(
+      0,
+      totalWorkedMinutes,
     );
-    if (durationSplitDt.isBefore(splitDt)) {
-      splitDt = durationSplitDt;
-    }
-
-    final normalMinutes =
-        (splitDt.difference(startDt).inMinutes - breakDurationMinutes).clamp(
-          0,
-          (totalWorkedHours * 60).round(),
-        );
-    final overtimeMinutes = ((totalWorkedHours * 60).round() - normalMinutes)
-        .clamp(0, 24 * 60);
 
     return TaskExecutionWorkedHoursBreakdown(
       normalHours: normalMinutes / 60.0,

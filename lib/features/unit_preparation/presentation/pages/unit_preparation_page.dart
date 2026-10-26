@@ -118,7 +118,7 @@ class _UnitPreparationPageState extends State<UnitPreparationPage> {
 
   String get unitTitle {
     final unit = selectedUnit;
-    if (unit == null) return 'Persiapan Unit';
+    if (unit == null) return 'Pendataan Unit';
     return unit.unitName;
   }
 
@@ -1350,10 +1350,10 @@ class _PanelCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return _NavRow(
       title: summary.panelName,
-      subtitle: '${summary.partCount} Part',
-      trailing: summary.doneCount > 0
-          ? '${summary.doneCount} sudah didata'
-          : '',
+      subtitle: summary.partCount == 0
+          ? 'Belum ada item'
+          : 'Pendataan ${summary.doneCount}/${summary.partCount} item',
+      trailing: summary.partCount > 0 ? '${summary.surveyPercent}%' : '',
       onTap: onTap,
     );
   }
@@ -1683,21 +1683,39 @@ class _StatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final confirmed = item.isConfirmed;
+    final surveyed = item.isSurveyed;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: confirmed
+        color: surveyed
             ? AppColors.statusDone.withValues(alpha: 0.15)
-            : AppColors.gold.withValues(alpha: 0.12),
+            : Theme.of(context).colorScheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(999),
       ),
-      child: Text(
-        confirmed ? '✓ Sudah didata' : 'Belum didata',
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: confirmed ? AppColors.statusDone : AppColors.gold,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            surveyed
+                ? Icons.check_circle_rounded
+                : Icons.radio_button_unchecked_rounded,
+            size: 14,
+            color: surveyed ? AppColors.statusDone : AppColors.textMuted,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            confirmed
+                ? 'Sudah didata'
+                : UnitPreparationCatalogHelper.surveyStatusLabel(
+                    item.surveyStatus,
+                  ),
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: surveyed ? AppColors.statusDone : AppColors.textMuted,
+            ),
+          ),
+        ],
       ),
     );
   }

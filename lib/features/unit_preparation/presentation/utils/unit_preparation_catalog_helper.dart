@@ -49,6 +49,9 @@ class CatalogPanelSummary {
   final String componentName;
   final int partCount;
   final int doneCount;
+
+  int get surveyPercent =>
+      partCount <= 0 ? 0 : ((doneCount * 100) ~/ partCount).clamp(0, 100);
 }
 
 class CatalogAnnotationMarker {
@@ -343,7 +346,7 @@ class UnitPreparationCatalogHelper {
 
   static String surveyStatusLabel(String value) => switch (value) {
     'CONFIRMED' || 'DONE' => 'Sudah didata',
-    'DRAFT' => 'Belum didata',
+    'DRAFT' => 'Sudah dicek',
     'NOT_STARTED' => 'Belum dicek',
     _ => 'Belum dicek',
   };
@@ -508,7 +511,7 @@ class UnitPreparationCatalogHelper {
 
   static int _doneCount(CatalogReference reference) =>
       reference.items.isNotEmpty
-      ? reference.items.where((item) => item.isConfirmed).length
+      ? reference.items.where((item) => item.isSurveyed).length
       : reference.surveyedCount;
 }
 

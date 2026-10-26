@@ -52,16 +52,13 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
     switch (role) {
       case 'op':
         // OP: Only sees own tasks
-        result = result
-            .where((t) => t.employee.employeeId == userId)
-            .toList();
+        result = result.where((t) => t.employee.employeeId == userId).toList();
         break;
 
       case 'kd':
         // KD: Sees all tasks in their division
         result = result
-            .where((t) =>
-                t.division.divisionId == divisionId.toString())
+            .where((t) => t.division.divisionId == divisionId.toString())
             .toList();
         break;
 
@@ -70,8 +67,11 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
         // In production, this comes from a supervisor-division mapping table
         final supervisedDivisions = _getAdvisorDivisions(divisionId);
         result = result
-            .where((t) => supervisedDivisions
-                .contains(int.tryParse(t.division.divisionId)))
+            .where(
+              (t) => supervisedDivisions.contains(
+                int.tryParse(t.division.divisionId),
+              ),
+            )
             .toList();
 
         // Apply optional filters
@@ -81,9 +81,7 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
               .toList();
         }
         if (filter.unitId != null) {
-          result = result
-              .where((t) => t.unit.unitId == filter.unitId)
-              .toList();
+          result = result.where((t) => t.unit.unitId == filter.unitId).toList();
         }
         break;
 
@@ -95,9 +93,7 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
               .toList();
         }
         if (filter.unitId != null) {
-          result = result
-              .where((t) => t.unit.unitId == filter.unitId)
-              .toList();
+          result = result.where((t) => t.unit.unitId == filter.unitId).toList();
         }
         break;
     }
@@ -106,18 +102,18 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
     final dateStr =
         '${filter.date.year}-${filter.date.month.toString().padLeft(2, '0')}-${filter.date.day.toString().padLeft(2, '0')}';
     result = result
-      .where((task) => taskDates[task.planDailyId] == dateStr)
+        .where((task) => taskDates[task.planDailyId] == dateStr)
         .toList();
 
     switch (filter.type) {
       case TaskType.daily:
         result = result
-        .where((task) => !overtimeTaskIds.contains(task.planDailyId))
+            .where((task) => !overtimeTaskIds.contains(task.planDailyId))
             .toList();
         break;
       case TaskType.overtime:
         result = result
-        .where((task) => overtimeTaskIds.contains(task.planDailyId))
+            .where((task) => overtimeTaskIds.contains(task.planDailyId))
             .toList();
         break;
       case TaskType.plan:
@@ -136,14 +132,15 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   }) async {
     await Future<void>.delayed(Duration(milliseconds: 350));
 
     final rawTasks = await _loadRawTasks();
     final task = rawTasks.cast<Map<String, dynamic>?>().firstWhere(
-          (item) => item?['planDailyId'] == planDailyId,
-          orElse: () => null,
-        );
+      (item) => item?['planDailyId'] == planDailyId,
+      orElse: () => null,
+    );
     if (task == null) {
       throw ServerException(message: 'Task tidak ditemukan');
     }
@@ -158,11 +155,14 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
     );
     if (history.isNotEmpty && history.last['jobStatus'] == 'DONE') {
       throw ServerException(
-        message: 'Sesi check progress sudah selesai, tidak bisa input sesi berikutnya',
+        message:
+            'Sesi check progress sudah selesai, tidak bisa input sesi berikutnya',
       );
     }
     if (history.length >= taskModel.maxCheckpointSessions) {
-      throw ServerException(message: 'Sesi check progress maksimal sudah tercapai');
+      throw ServerException(
+        message: 'Sesi check progress maksimal sudah tercapai',
+      );
     }
 
     history.add({
@@ -172,6 +172,7 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
       'progress': normalizedProgress,
       'checkpointTime': checkpointTime,
       'jobStatus': jobStatus,
+      if ((note ?? '').trim().isNotEmpty) 'note': note!.trim(),
       'actorRole': session.role ?? 'kd',
       'actorName': session.fullName ?? 'SYSTEM',
       'isValidated': false,
@@ -194,14 +195,15 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   }) async {
     await Future<void>.delayed(Duration(milliseconds: 350));
 
     final rawTasks = await _loadRawTasks();
     final task = rawTasks.cast<Map<String, dynamic>?>().firstWhere(
-          (item) => item?['planDailyId'] == planDailyId,
-          orElse: () => null,
-        );
+      (item) => item?['planDailyId'] == planDailyId,
+      orElse: () => null,
+    );
     if (task == null) {
       throw ServerException(message: 'Task tidak ditemukan');
     }
@@ -212,7 +214,9 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
           .whereType<Map<String, dynamic>>()
           .map((item) => Map<String, dynamic>.from(item)),
     );
-    final sessionIndex = history.indexWhere((item) => item['sessionNumber'] == sessionNumber);
+    final sessionIndex = history.indexWhere(
+      (item) => item['sessionNumber'] == sessionNumber,
+    );
     if (sessionIndex == -1) {
       throw ServerException(message: 'Sesi check progress tidak ditemukan');
     }
@@ -225,6 +229,7 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
       'progress': normalizedProgress,
       'checkpointTime': checkpointTime,
       'jobStatus': jobStatus,
+      if ((note ?? '').trim().isNotEmpty) 'note': note!.trim(),
       'isValidated': false,
       'reviewers': <Map<String, dynamic>>[],
     };
@@ -245,9 +250,9 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
 
     final rawTasks = await _loadRawTasks();
     final task = rawTasks.cast<Map<String, dynamic>?>().firstWhere(
-          (item) => item?['planDailyId'] == planDailyId,
-          orElse: () => null,
-        );
+      (item) => item?['planDailyId'] == planDailyId,
+      orElse: () => null,
+    );
     if (task == null) {
       throw ServerException(message: 'Task tidak ditemukan');
     }
@@ -258,7 +263,9 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
           .whereType<Map<String, dynamic>>()
           .map((item) => Map<String, dynamic>.from(item)),
     );
-    final sessionIndex = history.indexWhere((item) => item['sessionNumber'] == sessionNumber);
+    final sessionIndex = history.indexWhere(
+      (item) => item['sessionNumber'] == sessionNumber,
+    );
     if (sessionIndex == -1) {
       throw ServerException(message: 'Sesi check progress tidak ditemukan');
     }
@@ -271,7 +278,8 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
     );
     final currentRole = session.role ?? 'adv';
     final reviewerIndex = reviewers.indexWhere(
-      (item) => (item['role'] as String?)?.toLowerCase() == currentRole.toLowerCase(),
+      (item) =>
+          (item['role'] as String?)?.toLowerCase() == currentRole.toLowerCase(),
     );
     if (reviewerIndex >= 0) {
       reviewers[reviewerIndex] = {
@@ -327,9 +335,9 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
 
     final rawTasks = await _loadRawTasks();
     final task = rawTasks.cast<Map<String, dynamic>?>().firstWhere(
-          (item) => item?['planDailyId'] == planDailyId,
-          orElse: () => null,
-        );
+      (item) => item?['planDailyId'] == planDailyId,
+      orElse: () => null,
+    );
     if (task == null) {
       throw ServerException(message: 'Task tidak ditemukan');
     }
@@ -344,7 +352,8 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
           .map((item) => Map<String, dynamic>.from(item)),
     );
     final validationIndex = validations.indexWhere(
-      (item) => (item['role'] as String?)?.toLowerCase() == currentRole.toLowerCase(),
+      (item) =>
+          (item['role'] as String?)?.toLowerCase() == currentRole.toLowerCase(),
     );
     final validationData = {
       'role': currentRole,
@@ -376,10 +385,7 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
   }
 
   Future<void> _saveRawTasks(List<Map<String, dynamic>> rawTasks) {
-    return store.writeList(
-      key: LocalMockApiStore.taskViewKey,
-      value: rawTasks,
-    );
+    return store.writeList(key: LocalMockApiStore.taskViewKey, value: rawTasks);
   }
 
   List<ViewTaskModel> _allTasks(List<Map<String, dynamic>> rawTasks) =>
@@ -402,7 +408,10 @@ class LocalViewTaskDataSource implements ViewTaskDataSource {
   /// In production, this comes from a mapping table.
   static List<int> _getAdvisorDivisions(int? divisionId) {
     if (divisionId == 1) return [6, 7, 8, 9, 10, 11, 12, 14];
-    if (divisionId == 6 || divisionId == 7 || divisionId == 8 || divisionId == 9) {
+    if (divisionId == 6 ||
+        divisionId == 7 ||
+        divisionId == 8 ||
+        divisionId == 9) {
       return [6, 7, 8, 9, 10, 12];
     }
     return [divisionId ?? 6];

@@ -460,15 +460,40 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
   }
 
   JobPlan _mapPlan(Map<String, dynamic> item) {
+    final plannedWorkMinutes = _parseInt(
+      item['plannedWorkMinutes'] ??
+          item['planned_work_minutes'] ??
+          item['durationMinutes'] ??
+          item['duration_minutes'],
+    );
     final targetHours = _parseHours(
-      item['targetHours'] ?? item['target_hours'] ?? item['dailyTargetHours'],
+      plannedWorkMinutes != 0
+          ? plannedWorkMinutes / 60
+          : item['targetHours'] ??
+                item['target_hours'] ??
+                item['dailyTargetHours'],
+    );
+    final plannedStartMinute = _parseInt(
+      item['plannedStartMinute'] ??
+          item['planned_start_minute'] ??
+          item['startMinute'] ??
+          item['start_minute'],
+    );
+    final plannedFinishMinute = _parseInt(
+      item['plannedFinishMinute'] ?? item['planned_finish_minute'],
     );
     final startTime =
+        (plannedStartMinute == 0
+            ? null
+            : _minutesToClock(plannedStartMinute)) ??
         _normalizeTime(
           item['startTime'] ?? item['start_time'] ?? item['targetStartHours'],
         ) ??
         '08:00';
     final finishTime =
+        (plannedFinishMinute == 0
+            ? null
+            : _minutesToClock(plannedFinishMinute)) ??
         _normalizeTime(
           item['finishTime'] ??
               item['finish_time'] ??
@@ -501,10 +526,16 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
                   item['division_name'] ??
                   '')
               .toString(),
-      assignedUserId: (item['assignedUserId'] ?? item['assigned_user_id'] ?? '')
-          .toString(),
+      assignedUserId:
+          (item['assignedUserId'] ??
+                  item['assigned_user_id'] ??
+                  item['employeeId'] ??
+                  item['employee_id'] ??
+                  '')
+              .toString(),
       assignedTo:
           (item['assignedUserName'] ??
+                  item['assigned_user_name'] ??
                   item['employeeName'] ??
                   item['employee_name'] ??
                   item['assignedTo'] ??
@@ -547,6 +578,19 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
           (item['readOnly'] ?? item['read_only'] ?? false) == true ||
           (item['readOnly'] ?? item['read_only'] ?? 0) == 1,
       note: (item['note'] ?? '').toString(),
+      employeeId:
+          (item['employeeId'] ?? item['employee_id'] ?? item['assignedUserId'])
+              ?.toString(),
+      employeeName:
+          (item['employeeName'] ??
+                  item['employee_name'] ??
+                  item['assignedUserName'] ??
+                  item['assigned_user_name'])
+              ?.toString(),
+      taskDate: (item['taskDate'] ?? item['task_date'] ?? item['workDate'])
+          ?.toString(),
+      startMinute: plannedStartMinute == 0 ? null : plannedStartMinute,
+      durationMinutes: plannedWorkMinutes == 0 ? null : plannedWorkMinutes,
       panelCustomNote:
           item['panelCustomNote']?.toString() ??
           item['panel_custom_note']?.toString(),
@@ -580,7 +624,29 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
                       '0',
                 ) ??
                 0.0,
+      monitoringHistory: _parseMonitoringHistory(item),
     );
+  }
+
+  List<JobPlanMonitoringEntry> _parseMonitoringHistory(
+    Map<String, dynamic> item,
+  ) {
+    final raw = item['monitoringHistory'] ?? item['monitoring_history'];
+    if (raw is! List) return const [];
+    final entries = <JobPlanMonitoringEntry>[];
+    for (final value in raw.whereType<Map>()) {
+      entries.add(
+        JobPlanMonitoringEntry(
+          sequence: _parseInt(value['sequence'] ?? entries.length + 1),
+          time: value['time']?.toString(),
+          progress: value['progress'] == null
+              ? null
+              : _parseInt(value['progress']),
+          note: value['note']?.toString(),
+        ),
+      );
+    }
+    return entries;
   }
 
   String _normalizeApprovalStatus(String rawStatus) {
@@ -619,8 +685,13 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
 
   String _secondsToTime(double seconds) {
     final totalMinutes = (seconds / 60).round();
-    final h = '${(totalMinutes ~/ 60) % 24}'.padLeft(2, '0');
-    final m = '${totalMinutes % 60}'.padLeft(2, '0');
+    return _minutesToClock(totalMinutes);
+  }
+
+  String _minutesToClock(int minutes) {
+    final normalizedMinutes = minutes % (24 * 60);
+    final h = '${normalizedMinutes ~/ 60}'.padLeft(2, '0');
+    final m = '${normalizedMinutes % 60}'.padLeft(2, '0');
     return '$h:$m';
   }
 

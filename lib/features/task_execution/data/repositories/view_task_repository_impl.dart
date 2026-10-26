@@ -64,6 +64,7 @@ class ViewTaskRepositoryImpl implements ViewTaskRepository {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   }) async {
     try {
       final model = await dataSource.saveCheckpoint(
@@ -73,6 +74,7 @@ class ViewTaskRepositoryImpl implements ViewTaskRepository {
         progress: progress,
         checkpointTime: checkpointTime,
         jobStatus: jobStatus,
+        note: note,
       );
       return Right(model.toEntity());
     } on ServerException catch (e) {
@@ -100,6 +102,7 @@ class ViewTaskRepositoryImpl implements ViewTaskRepository {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   }) async {
     try {
       final model = await dataSource.updateCheckpointSession(
@@ -110,6 +113,7 @@ class ViewTaskRepositoryImpl implements ViewTaskRepository {
         progress: progress,
         checkpointTime: checkpointTime,
         jobStatus: jobStatus,
+        note: note,
       );
       return Right(model.toEntity());
     } on ServerException catch (e) {

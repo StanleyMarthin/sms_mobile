@@ -81,6 +81,7 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   }) async {
     final payload = _buildCheckpointPayload(
       planDailyId: planDailyId,
@@ -89,6 +90,7 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
       progress: progress,
       checkpointTime: checkpointTime,
       jobStatus: jobStatus,
+      note: note,
     );
     await apiClient.post(ApiEndpoints.taskCheckpoint, data: payload);
 
@@ -104,6 +106,7 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
     required int progress,
     required String checkpointTime,
     required String jobStatus,
+    String? note,
   }) async {
     final payload = _buildCheckpointPayload(
       planDailyId: planDailyId,
@@ -113,6 +116,7 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
       checkpointTime: checkpointTime,
       jobStatus: jobStatus,
       sessionNumber: sessionNumber,
+      note: note,
     );
 
     await apiClient.post(ApiEndpoints.taskCheckpoint, data: payload);
@@ -128,6 +132,7 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
     required String checkpointTime,
     required String jobStatus,
     int? sessionNumber,
+    String? note,
   }) {
     final userId = sessionManager.userId ?? sessionManager.employeeId ?? '';
     final normalizedJobStatus = jobStatus.trim().toUpperCase();
@@ -136,7 +141,7 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
       'PENDING' => 'pending',
       _ => 'monitoring',
     };
-    final note = 'Checkpoint $checkpointTime ($startWorkTime-$finishWorkTime)';
+    final trimmedNote = note?.trim() ?? '';
 
     return <String, dynamic>{
       'action': 'checkpoint',
@@ -145,7 +150,7 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
       'progressSeen': progress,
       'status': normalizedStatus,
       'jobStatus': normalizedJobStatus,
-      'note': note,
+      if (trimmedNote.isNotEmpty) 'note': trimmedNote,
       if (normalizedStatus == 'done') 'progressFinal': progress,
       if (sessionNumber != null) 'sessionNumber': sessionNumber,
       if (sessionNumber != null)
@@ -154,7 +159,7 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
             'sessionNumber': sessionNumber,
             'time': checkpointTime,
             'progress': progress,
-            'note': note,
+            if (trimmedNote.isNotEmpty) 'note': trimmedNote,
           },
         ],
     };

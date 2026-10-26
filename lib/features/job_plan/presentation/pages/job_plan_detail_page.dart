@@ -113,6 +113,11 @@ class _JobPlanDetailView extends StatelessWidget {
           label: 'Current',
           value: JobPlanStateMapper.executionLabel(plan.executionState),
         ),
+        _InfoRow(label: 'Jam Aktual', value: plan.actualTimeLabel),
+        _InfoRow(
+          label: 'Durasi Aktual',
+          value: _minuteDuration(plan.accumulatedMinutes),
+        ),
         const Divider(height: 28),
         const _SectionTitle('Monitoring'),
         _InfoRow(

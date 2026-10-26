@@ -72,6 +72,8 @@ class _Repo implements TaskRepository {
     String? commandId,
     int? expectedVersion,
     String? v2Action,
+    int? plannedStartMinute,
+    int? plannedWorkMinutes,
   }) async {
     return left(const ClientFailure(errorCode: 'ERR_EMPLOYEE_ALREADY_RUNNING'));
   }

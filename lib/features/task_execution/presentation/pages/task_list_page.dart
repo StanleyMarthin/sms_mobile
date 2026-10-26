@@ -719,6 +719,15 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
       return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
     }
 
+    String fmtPlanTime(String value) {
+      final parts = value.split(':');
+      if (parts.length != 2) return '--:--';
+      final hour = int.tryParse(parts[0]);
+      final minute = int.tryParse(parts[1]);
+      if (hour == null || minute == null) return '--:--';
+      return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
+    }
+
     String formatDuration(double hours) {
       final totalMinutes = (hours * 60).round();
       if (totalMinutes <= 0) return '0j 0m';
@@ -738,6 +747,11 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
       return '${formatDuration(hours)} ($dayText hari)';
     }
 
+    String formatRemainingHours(double hours) {
+      if (hours <= 0) return '0m';
+      return formatHoursWithDayAlias(hours);
+    }
+
     double sessionHours = 0;
     if (task.startedAt != null) {
       final start = DateTime.tryParse(task.startedAt!);
@@ -750,7 +764,17 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
     }
     final sessionDurationLabel = sessionHours > 0
         ? formatDuration(sessionHours)
+        : task.totalActualHours > 0
+        ? formatDuration(task.totalActualHours)
+        : task.hoursUsed > 0
+        ? formatDuration(task.hoursUsed)
         : '-';
+    final showActualFallback =
+        task.hasMonitoringRecord ||
+        task.isCompleted ||
+        task.progressPercent >= 100;
+    final actualStart = fmtTime(task.startedAt);
+    final actualFinish = fmtTime(task.completedAt);
 
     TaskExecutionDetailSheet.show(
       context: context,
@@ -766,9 +790,13 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
       planFinishTime: task.targetFinishTime,
       planDuration: formatHoursWithDayAlias(task.dailyTargetHours),
       planTotalDuration: formatHoursWithDayAlias(task.targetHoursRevised),
-      planRemainingDuration: formatHoursWithDayAlias(task.remainingHours),
-      actualStartTime: fmtTime(task.startedAt),
-      actualFinishTime: fmtTime(task.completedAt),
+      planRemainingDuration: formatRemainingHours(task.remainingHours),
+      actualStartTime: actualStart != '--:--' || !showActualFallback
+          ? actualStart
+          : fmtPlanTime(task.startTime),
+      actualFinishTime: actualFinish != '--:--' || !showActualFallback
+          ? actualFinish
+          : fmtPlanTime(task.targetFinishTime),
       actualDuration: sessionDurationLabel,
       actualWorkedTotal: formatHoursWithDayAlias(task.hoursUsed),
       progress: task.progressPercent,
