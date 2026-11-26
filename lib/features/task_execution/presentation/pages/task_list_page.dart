@@ -10,6 +10,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/di/injection.dart';
 import '../../../../core/session/session_manager.dart';
+import '../../../job_plan/presentation/widgets/supplemental_job_plan_button.dart';
 import '../../domain/entities/task_draft.dart';
 import '../../domain/entities/task_entity.dart';
 import '../bloc/task_bloc.dart';
@@ -195,7 +196,9 @@ class _TaskListPageState extends State<TaskListPage> {
   String _statusSummary(List<TaskEntity> tasks) {
     final active = tasks.where((task) => task.isInProgress).length;
     if (active > 0) return '$active aktif';
-    final done = tasks.where((task) => task.isCompleted).length;
+    final done = tasks
+        .where((task) => task.isCompleted && !task.isCancelled)
+        .length;
     if (done == tasks.length) return 'semua selesai';
     return '${tasks.length} task';
   }
@@ -271,11 +274,11 @@ class _TaskListPageState extends State<TaskListPage> {
             ],
           ),
           SizedBox(height: 6),
-          // Date row
-          Row(
+          Wrap(
+            spacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Icon(Icons.today, size: 14, color: AppColors.gold),
-              SizedBox(width: 6),
               Text(
                 widget.title,
                 style: TextStyle(
@@ -284,9 +287,8 @@ class _TaskListPageState extends State<TaskListPage> {
                   color: AppColors.gold,
                 ),
               ),
-              SizedBox(width: 6),
               Text(
-                '|  $dateStr',
+                dateStr,
                 style: TextStyle(fontSize: 12, color: AppColors.textMuted),
               ),
             ],
@@ -618,12 +620,35 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
               ...tasks.map(
                 (task) => TaskCard(
                   task: task,
+                  replacementAction:
+                      actionTaskId != task.planId &&
+                          task.isV2 &&
+                          task.replacedByPlanId == null &&
+                          (task.canStart || task.canResume || task.isInProgress)
+                      ? SupplementalJobPlanButton(
+                          date:
+                              DateTime.tryParse(task.taskDate) ??
+                              DateTime.now(),
+                          isOvertime: task.isOvertime,
+                          replacesPlanId: task.planId,
+                          replacedJobDescription: task.jobDescription,
+                          onSubmitted: () => context.read<TaskBloc>().add(
+                            const RefreshTasksEvent(),
+                          ),
+                        )
+                      : null,
                   isHighlighted: task.plandailyId == widget.focusTaskId,
                   isActionLoading: actionTaskId == task.plandailyId,
                   hasDraft: drafts.containsKey(task.plandailyId),
                   onTap: () => _showExecutionSheet(context, task),
                   onStartPressed: () => _showExecutionSheet(context, task),
-                  onFinishPressed: () => _showExecutionSheet(context, task),
+                  onFinishPressed: () => _showExecutionSheet(
+                    context,
+                    task,
+                    closeHeldSession: task.canResume,
+                  ),
+                  onHoldPressed: () =>
+                      _showExecutionSheet(context, task, action: 'hold'),
                   onViewDetail: () => _showTaskDetailSheet(context, task),
                 ),
               ),
@@ -650,10 +675,19 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
     return {};
   }
 
-  void _showExecutionSheet(BuildContext context, TaskEntity task) {
+  void _showExecutionSheet(
+    BuildContext context,
+    TaskEntity task, {
+    bool closeHeldSession = false,
+    String action = 'finish',
+  }) {
+    if (!task.isV2) return;
     if (task.isCompleted) return;
     if (task.isMonitoringLocked) return;
-    if (task.isPanelLocked && task.lockedByName != null && !task.isInProgress) {
+    if (task.isPanelLocked &&
+        task.lockedByName != null &&
+        !task.isInProgress &&
+        !closeHeldSession) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -679,12 +713,16 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
     final drafts = _extractDrafts(context.read<TaskBloc>().state);
     final allTasks = _extractTasks(context.read<TaskBloc>().state);
     final existingDraft = drafts[task.plandailyId];
-    final shouldOpenFinishSheet = task.isInProgress || existingDraft != null;
+    final shouldOpenFinishSheet =
+        closeHeldSession ||
+        task.isInProgress ||
+        (existingDraft != null && !task.canResume);
 
     if (shouldOpenFinishSheet) {
       TaskExecutionSheet.show(
         context: context,
         task: task,
+        action: action,
         draft: existingDraft,
         otherTasks: allTasks
             .where((t) => t.plandailyId != task.plandailyId)
@@ -753,7 +791,9 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
     }
 
     double sessionHours = 0;
-    if (task.startedAt != null) {
+    if (task.isV2) {
+      sessionHours = task.executionWorkedHours;
+    } else if (task.startedAt != null) {
       final start = DateTime.tryParse(task.startedAt!);
       if (start != null) {
         final end = task.completedAt != null
@@ -770,9 +810,10 @@ class _MechanicJobdescPageState extends State<_MechanicJobdescPage> {
         ? formatDuration(task.hoursUsed)
         : '-';
     final showActualFallback =
-        task.hasMonitoringRecord ||
-        task.isCompleted ||
-        task.progressPercent >= 100;
+        !task.isV2 &&
+        (task.hasMonitoringRecord ||
+            task.isCompleted ||
+            task.progressPercent >= 100);
     final actualStart = fmtTime(task.startedAt);
     final actualFinish = fmtTime(task.completedAt);
 

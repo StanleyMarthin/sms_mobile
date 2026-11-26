@@ -1,14 +1,16 @@
 /*
-Tujuan: Halaman monitoring task management dengan polymorphic UI untuk self-task vs checkpoint.
+Tujuan: Menampilkan detail tugas management dengan input monitoring langsung.
 Caller: TasksPage dan drilldown task section/unit management.
-Dependensi: TaskViewBloc, SessionManager, RBAC, MechanicTaskPage.
-Main Functions: build, _buildTaskActionArea, _openSelfExecutionFlow, _showCheckpointDialog.
-Side Effects: Load task management, navigasi ke flow mekanik, submit checkpoint management.
+Dependensi: TaskViewBloc, SessionManager, RBAC, JobPlanVerificationView, MechanicTaskPage.
+Main Functions: build, _buildTaskActionArea, _openSelfExecutionFlow, _showCheckpointReviewDialog.
+Side Effects: Load task management dan command monitoring; riwayat checkpoint lama hanya dibaca.
 */
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/auth/rbac.dart';
+import '../../../job_plan/presentation/widgets/job_plan_verification_view.dart';
+import '../../../job_plan/presentation/widgets/supplemental_job_plan_button.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/di/injection.dart';
 import '../../../../core/session/session_manager.dart';
@@ -312,11 +314,19 @@ class _TaskViewContentState extends State<_TaskViewContent> {
                   children: [
                     Expanded(child: _buildActiveFilterChips()),
                     SizedBox(width: 10),
+                    SupplementalJobPlanButton(
+                      compact: true,
+                      date: filter.date,
+                      isOvertime: taskType == TaskType.overtime,
+                      onSubmitted: () =>
+                          context.read<TaskViewBloc>().add(RefreshViewTasks()),
+                    ),
+                    const SizedBox(width: 8),
                     InkWell(
                       onTap: () => _showFilterSheet(context, allTasks),
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
-                        height: 40,
+                        height: 44,
                         padding: EdgeInsets.symmetric(horizontal: 12),
                         decoration: BoxDecoration(
                           color: AppColors.surfaceCard,
@@ -827,31 +837,24 @@ class _TaskViewContentState extends State<_TaskViewContent> {
       return _buildSelfExecutionPanel(context, state, task);
     }
 
-    // Pimpinan (KD/ADV/PM) harus selalu bisa melakukan monitoring/intervensi
-    // meskipun status sudah DONE atau READY_QC, untuk kebutuhan audit/koreksi.
-    final canInputCheckpoint =
-        hasPermission(state.role, Permission.taskCheckpoint) &&
-        _canCheckpoint(task.status);
-
-    final canFinalValidate =
-        hasPermission(state.role, Permission.taskCheckpoint) &&
-        _canFinalValidate(task.status);
-
-    if (!canInputCheckpoint && !canFinalValidate) {
-      return null;
+    if (task.isV2Plan) {
+      if (isBusy || !hasPermission(state.role, Permission.taskCheckpoint)) {
+        return null;
+      }
+      return JobPlanVerificationView(
+        key: ValueKey('monitoring-input-${task.planDailyId}'),
+        planId: task.planDailyId,
+        onVerified: () async {
+          if (context.mounted) {
+            context.read<TaskViewBloc>().add(RefreshViewTasks());
+          }
+        },
+      );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (canInputCheckpoint) ...[
-          _buildCheckpointActionPanel(context, state, task, isBusy),
-        ],
-        if (canFinalValidate) ...[
-          if (canInputCheckpoint) SizedBox(height: 10),
-          _buildFinalValidationPanel(context, state, task, isBusy),
-        ],
-      ],
+    return Text(
+      'Riwayat pekerjaan',
+      style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
     );
   }
 
@@ -859,8 +862,13 @@ class _TaskViewContentState extends State<_TaskViewContent> {
     required TaskViewLoaded state,
     required ViewTaskEntity task,
   }) {
+    if (!task.isV2Plan) return false;
     if (taskType == TaskType.plan) return false;
-    if (state.role == 'op') return false;
+    final access = sl<SessionManager>();
+    if (!access.mobileEnabled ||
+        !access.hasAnyPerm([Perms.taskExecute, Perms.taskSubmit])) {
+      return false;
+    }
     if (task.isDone || task.isValidated || task.hasFinalValidation) {
       return false;
     }
@@ -959,523 +967,6 @@ class _TaskViewContentState extends State<_TaskViewContent> {
     );
   }
 
-  Widget _buildFinalValidationPanel(
-    BuildContext context,
-    TaskViewLoaded state,
-    dynamic task,
-    bool isBusy,
-  ) {
-    final roleLabel = state.role.trim().toUpperCase() == 'ADV'
-        ? 'QA'
-        : state.role.toUpperCase();
-    final alreadyValidatedByRole = task.hasFinalValidationByRole(state.role);
-    final validatorCount = task.finalValidations.length;
-
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.background,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: AppColors.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.verified_outlined,
-                size: 16,
-                color: AppColors.statusDone,
-              ),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Validasi akhir oleh $roleLabel',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: 8),
-          Text(
-            validatorCount > 0
-                ? 'Minimal 1 role sudah validasi. KD/QA/PM bisa lanjut tambah validasi.'
-                : 'Wajib minimal 1 validasi (KD/QA/PM).',
-            style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-          ),
-          if (validatorCount > 0) ...[
-            SizedBox(height: 8),
-            Text(
-              'Sudah validasi: ${task.finalValidations.map((item) => item.roleLabel).join(', ')}',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: AppColors.statusDone,
-              ),
-            ),
-          ],
-          SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: isBusy || alreadyValidatedByRole
-                  ? null
-                  : () => _showFinalValidationDialog(context, task),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.statusDone,
-                foregroundColor: AppColors.background,
-              ),
-              icon: isBusy
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: AppColors.background,
-                      ),
-                    )
-                  : Icon(Icons.verified_outlined),
-              label: Text(
-                isBusy
-                    ? 'Memvalidasi...'
-                    : alreadyValidatedByRole
-                    ? 'Role ini sudah validasi'
-                    : validatorCount > 0
-                    ? 'Tambah validasi role ini'
-                    : 'Validasi pekerjaan',
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCheckpointActionPanel(
-    BuildContext context,
-    TaskViewLoaded state,
-    dynamic task,
-    bool isBusy,
-  ) {
-    final canCheckpointByRole = hasPermission(
-      state.role,
-      Permission.taskCheckpoint,
-    );
-
-    final sessionNow = task.managementCheckpointHistory.length;
-    final sessionMax = task.maxCheckpointSessions as int;
-
-    // Cek apakah jobdesc sudah dimulai (bukan ASSIGNED/PLAN)
-    final hasStarted = _hasTaskStarted(task.status as String);
-
-    // Monitoring manajemen maksimal 3 sesi, berhenti jika sesi terakhir DONE/PENDING.
-    final isUnderLimit = task.hasRemainingCheckpointSessions;
-    final canSubmitCheckpoint =
-        canCheckpointByRole && !isBusy && isUnderLimit && hasStarted;
-
-    final statusLabel = task.isDone || task.isCheckpointFlowFinished
-        ? 'Selesai'
-        : (!isUnderLimit
-              ? 'Batas $sessionNow sesi terpenuhi'
-              : 'Sesi $sessionNow/$sessionMax');
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: double.infinity,
-          padding: EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: AppColors.background,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppColors.borderSubtle),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Monitoring',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    statusLabel,
-                    style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-                  ),
-                ],
-              ),
-              // Tampilkan info jika jobdesc belum dimulai
-              if (!hasStarted) ...[
-                SizedBox(height: 8),
-                Container(
-                  padding: EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: AppColors.orange.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: AppColors.orange.withValues(alpha: 0.25),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.info_outline_rounded,
-                        size: 14,
-                        color: AppColors.orange,
-                      ),
-                      SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Jobdesc belum mulai — input monitoring tersedia setelah mekanik memulai pekerjaan.',
-                          style: TextStyle(
-                            fontSize: 10,
-                            color: AppColors.orange,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton(
-            onPressed: canSubmitCheckpoint
-                ? () => _showCheckpointDialog(context, task)
-                : null,
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.gold,
-              foregroundColor: AppColors.background,
-            ),
-            child: Text(
-              isBusy
-                  ? 'Menyimpan...'
-                  : !canCheckpointByRole
-                  ? 'Tidak diizinkan'
-                  : !hasStarted
-                  ? 'Belum bisa dimonitor'
-                  : !isUnderLimit
-                  ? 'Sesi penuh'
-                  : 'Input monitoring',
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  bool _hasTaskStarted(String status) {
-    final normalized = status.trim().toUpperCase();
-    return normalized == 'PROSES' ||
-        normalized == 'ONPROGRESS' ||
-        normalized == 'ON_PROGRESS' ||
-        normalized == 'CHECK_PROGRESS' ||
-        normalized == 'SUBMITTED' ||
-        normalized == 'DONE' ||
-        normalized == 'READY_QC';
-  }
-
-  bool _canCheckpoint(String status) {
-    // Hanya izinkan monitoring jika mekanik sudah mulai kerja
-    return _hasTaskStarted(status);
-  }
-
-  bool _canFinalValidate(String status) {
-    return false;
-  }
-
-  Future<void> _showCheckpointDialog(
-    BuildContext context,
-    ViewTaskEntity task, {
-    TaskCheckpointSession? editingSession,
-  }) async {
-    final currentSystemProgress = _currentCheckpointProgress(
-      task,
-      editingSession: editingSession,
-    );
-    final defaultStartWorkTime = _defaultCheckpointStartTime(
-      task,
-      editingSession: editingSession,
-    );
-    final defaultFinishWorkTime = _defaultCheckpointFinishTime(
-      task,
-      editingSession: editingSession,
-    );
-
-    final progressCtrl = TextEditingController(
-      text: currentSystemProgress.toString(),
-    );
-
-    final noteCtrl = TextEditingController();
-    final isEditing = editingSession != null;
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          backgroundColor: AppColors.surfaceCard,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Text(
-            isEditing ? 'Edit Monitoring' : 'Monitoring Progres',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-          ),
-          content: SingleChildScrollView(
-            child: SizedBox(
-              width: 400,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // --- Info Unit & Job ---
-                  Text(
-                    task.task.namaPanel,
-                    style: TextStyle(
-                      color: AppColors.gold,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  Text(
-                    task.task.jobDescription.isNotEmpty
-                        ? task.task.jobDescription
-                        : task.task.jobName,
-                    style: TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 12,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  SizedBox(height: 20),
-
-                  // --- Status Report Mekanik (Informasi Utama) ---
-                  Container(
-                    width: double.infinity,
-                    padding: EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppColors.background,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.borderSubtle),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Progress terakhir:',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppColors.textMuted,
-                          ),
-                        ),
-                        Text(
-                          '$currentSystemProgress%',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: AppColors.textPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(height: 20),
-
-                  // --- Input Progres KD ---
-                  Text(
-                    'Progress pantauan (0-100)',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  SizedBox(height: 8),
-                  TextField(
-                    controller: progressCtrl,
-                    keyboardType: TextInputType.number,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 32,
-                      fontWeight: FontWeight.bold,
-                      color: AppColors.gold,
-                    ),
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: AppColors.surfaceInput,
-                      suffixText: '%',
-                      suffixStyle: TextStyle(
-                        fontSize: 18,
-                        color: AppColors.textMuted,
-                      ),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-                  SizedBox(height: 16),
-
-                  TextField(
-                    controller: noteCtrl,
-                    minLines: 2,
-                    maxLines: 3,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: AppColors.textPrimary,
-                    ),
-                    decoration: InputDecoration(
-                      labelText: 'Keterangan opsional',
-                      hintText: 'Contoh: hasil sesuai pantauan',
-                      filled: true,
-                      fillColor: AppColors.surfaceInput,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-                  SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.access_time_rounded,
-                        size: 16,
-                        color: AppColors.textMuted,
-                      ),
-                      SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Jam monitoring dicatat otomatis saat disimpan.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppColors.textMuted,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  // --- Riwayat Singkat (Vertical Timeline) ---
-                  if (task.managementCheckpointHistory.isNotEmpty) ...[
-                    SizedBox(height: 24),
-                    Text(
-                      'Riwayat monitoring',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                    SizedBox(height: 8),
-                    ...task.managementCheckpointHistory.reversed
-                        .take(2)
-                        .map(
-                          (session) => Padding(
-                            padding: EdgeInsets.only(bottom: 8.0),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 4,
-                                  height: 24,
-                                  color: AppColors.gold.withValues(alpha: 0.3),
-                                ),
-                                SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    'Sesi ${task.managementCheckpointDisplayNumber(session)} • ${session.checkpointTime} • ${session.progress}% • ${session.jobStatusLabel}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: AppColors.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: Text(
-                'BATAL',
-                style: TextStyle(color: AppColors.textMuted),
-              ),
-            ),
-            FilledButton(
-              onPressed: () {
-                final progressVal = int.tryParse(progressCtrl.text.trim()) ?? 0;
-                final normalizedProgress = progressVal.clamp(0, 100);
-                final checkpointTime = _defaultCheckpointTime();
-                final jobStatus = normalizedProgress >= 100
-                    ? 'DONE'
-                    : 'ON_PROGRESS';
-                final note = noteCtrl.text.trim();
-
-                if (isEditing) {
-                  context.read<TaskViewBloc>().add(
-                    UpdateTaskCheckpointSession(
-                      planDailyId: task.planDailyId,
-                      sessionNumber: editingSession.sessionNumber,
-                      startWorkTime: defaultStartWorkTime,
-                      finishWorkTime: defaultFinishWorkTime,
-                      progress: normalizedProgress,
-                      checkpointTime: checkpointTime,
-                      jobStatus: jobStatus,
-                      note: note.isEmpty ? null : note,
-                    ),
-                  );
-                } else {
-                  context.read<TaskViewBloc>().add(
-                    SaveTaskCheckpoint(
-                      planDailyId: task.planDailyId,
-                      startWorkTime: defaultStartWorkTime,
-                      finishWorkTime: defaultFinishWorkTime,
-                      progress: normalizedProgress,
-                      checkpointTime: checkpointTime,
-                      jobStatus: jobStatus,
-                      note: note.isEmpty ? null : note,
-                    ),
-                  );
-                }
-                Navigator.pop(dialogContext);
-              },
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.gold,
-                foregroundColor: AppColors.background,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              child: Text(isEditing ? 'Simpan perubahan' : 'Simpan monitoring'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Future<void> _showCheckpointReviewDialog(
     BuildContext context,
     ViewTaskEntity task,
@@ -1526,143 +1017,6 @@ class _TaskViewContentState extends State<_TaskViewContent> {
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
             child: Text('Tutup'),
-          ),
-          OutlinedButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              _showCheckpointDialog(context, task, editingSession: session);
-            },
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.gold,
-              side: BorderSide(color: AppColors.gold),
-            ),
-            child: Text('Ubah'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  String _defaultCheckpointTime() {
-    final now = DateTime.now();
-    final hour = now.hour.toString().padLeft(2, '0');
-    final minute = now.minute.toString().padLeft(2, '0');
-    return '$hour:$minute';
-  }
-
-  String _addMinutesToClock(String value, int minutesToAdd) {
-    final minutes = _parseClockToMinutes(value);
-    if (minutes == null) return value;
-    final totalMinutes = (minutes + minutesToAdd).clamp(0, (24 * 60) - 1);
-    final hour = (totalMinutes ~/ 60).toString().padLeft(2, '0');
-    final minute = (totalMinutes % 60).toString().padLeft(2, '0');
-    return '$hour:$minute';
-  }
-
-  int _currentCheckpointProgress(
-    ViewTaskEntity task, {
-    TaskCheckpointSession? editingSession,
-  }) {
-    if (editingSession != null) {
-      return editingSession.progress.clamp(0, 100);
-    }
-    return task.progressPercent;
-  }
-
-  String _defaultCheckpointStartTime(
-    ViewTaskEntity task, {
-    TaskCheckpointSession? editingSession,
-  }) {
-    final candidate = editingSession?.startWorkTime ?? task.task.startTime;
-    return _parseClockToMinutes(candidate) == null ? '08:00' : candidate;
-  }
-
-  String _defaultCheckpointFinishTime(
-    ViewTaskEntity task, {
-    TaskCheckpointSession? editingSession,
-  }) {
-    final candidate =
-        editingSession?.finishWorkTime ?? task.task.targetFinishTime;
-    if (_parseClockToMinutes(candidate) != null) {
-      return candidate;
-    }
-    return _addMinutesToClock(
-      _defaultCheckpointStartTime(task, editingSession: editingSession),
-      8 * 60,
-    );
-  }
-
-  int? _parseClockToMinutes(String value) {
-    final parts = value.split(':');
-    if (parts.length != 2) return null;
-
-    final hour = int.tryParse(parts[0]);
-    final minute = int.tryParse(parts[1]);
-    if (hour == null || minute == null) return null;
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
-
-    return hour * 60 + minute;
-  }
-
-  Future<void> _showFinalValidationDialog(
-    BuildContext context,
-    dynamic task,
-  ) async {
-    final noteCtrl = TextEditingController(
-      text: 'Pekerjaan selesai dan siap ditutup final.',
-    );
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AppColors.surfaceCard,
-        title: Text(
-          'Validasi Final Task',
-          style: TextStyle(color: AppColors.textPrimary),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${task.unit.unitName} • ${task.task.jobName}',
-              style: TextStyle(color: AppColors.textSecondary),
-            ),
-            SizedBox(height: 12),
-            Text(
-              'Minimal satu dari KD, QA, atau PM harus memvalidasi pekerjaan ini. Role lain tetap bisa menambah validasi masing-masing untuk penilaian.',
-              style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-            ),
-            SizedBox(height: 12),
-            TextField(
-              controller: noteCtrl,
-              minLines: 2,
-              maxLines: 3,
-              style: TextStyle(color: AppColors.textPrimary),
-              decoration: InputDecoration(labelText: 'Catatan Validasi Final'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () {
-              context.read<TaskViewBloc>().add(
-                ValidateTaskFinal(
-                  planDailyId: task.planDailyId,
-                  note: noteCtrl.text.trim(),
-                ),
-              );
-              Navigator.pop(dialogContext);
-            },
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.statusDone,
-              foregroundColor: AppColors.background,
-            ),
-            child: Text('Validasi Final'),
           ),
         ],
       ),

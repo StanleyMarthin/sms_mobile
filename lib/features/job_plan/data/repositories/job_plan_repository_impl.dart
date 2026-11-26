@@ -228,6 +228,8 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
     int? verifiedTotalMinutes,
     int? progressSeen,
     String? note,
+    String? actualStart,
+    String? actualFinish,
   }) async {
     final item = await dataSource.monitorPlan(
       planId: planId,
@@ -235,6 +237,8 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
       verifiedTotalMinutes: verifiedTotalMinutes,
       progressSeen: progressSeen,
       note: note,
+      actualStart: actualStart,
+      actualFinish: actualFinish,
     );
     return JobPlanApiModel.fromJson(item).toEntity();
   }
@@ -502,6 +506,13 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
         _addHours(startTime, targetHours);
 
     return JobPlan(
+      availableActions:
+          (item['availableActions'] ?? item['available_actions']) is List
+          ? List<String>.unmodifiable(
+              (item['availableActions'] ?? item['available_actions'] as List)
+                  .whereType<String>(),
+            )
+          : const [],
       planId: (item['planId'] ?? item['id'] ?? '').toString(),
       coreId: (item['coreId'] ?? item['core_id'] ?? '').toString(),
       carId: (item['carId'] ?? item['car_id'] ?? '').toString(),
@@ -555,6 +566,10 @@ class JobPlanRepositoryImpl implements JobPlanRepository {
               .toString(),
       startTime: startTime,
       finishTime: finishTime,
+      urgent:
+          (item['urgent'] ?? item['isUrgent']) == true ||
+          (item['urgent'] ?? item['isUrgent']) == 1 ||
+          '${item['urgent'] ?? item['isUrgent']}'.toLowerCase() == 'true',
       isOvertime:
           (item['isOvertime'] ?? item['is_overtime'] ?? false) == true ||
           (item['isOvertime'] ?? item['is_overtime'] ?? 0) == 1,

@@ -1388,7 +1388,7 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
             widget.passed
                 ? 'QC Lolos berhasil disimpan.'
                 : needsDirectReworkPlan
-                ? 'QC Tidak Lolos — rework dijadwalkan.'
+                ? 'QC tidak lolos. Draft rework tersedia di Job Plan.'
                 : 'QC Tidak Lolos — notifikasi dikirim ke KD.',
           ),
           backgroundColor: AppColors.statusDone,
@@ -1515,7 +1515,7 @@ class _QcSubmitPageState extends State<QcSubmitPage> {
             if (!widget.passed && _needsDirectReworkPlan) ...[
               SizedBox(height: 24),
               Text(
-                'Jadwal Pengerjaan Ulang',
+                'Draft Rework Job Plan',
                 style: TextStyle(
                   fontWeight: FontWeight.w600,
                   color: AppColors.statusLocked,
@@ -1967,7 +1967,8 @@ class _QcCardState extends State<_QcCard> {
     if (item.qcLevel == 'QC_KD') {
       statusColor = AppColors.orange;
       statusLabel = 'QC KD · Menunggu QA';
-    } else if (isLolos && (item.qcLevel == 'QC_QA' || item.qcLevel == 'QC_ADVISOR')) {
+    } else if (isLolos &&
+        (item.qcLevel == 'QC_QA' || item.qcLevel == 'QC_ADVISOR')) {
       statusColor = AppColors.statusDone;
       statusLabel = 'Lolos QC';
     } else if (isReject) {

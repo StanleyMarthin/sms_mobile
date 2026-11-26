@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Modify this file to customize your launch splash screen -->
+<!--
+Tujuan: Latar launch selaras dengan opening Flutter.
+Caller: Android LaunchTheme.
+Dependensi: Android drawable resources.
+Main Functions: launch_background.
+Side Effects: Tidak ada.
+-->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@android:color/white" />
-
-    <!-- You can insert your own image assets here -->
-    <!-- <item>
-        <bitmap
-            android:gravity="center"
-            android:src="@mipmap/launch_image" />
-    </item> -->
+    <item><shape><solid android:color="#0B0B0D" /></shape></item>
 </layer-list>

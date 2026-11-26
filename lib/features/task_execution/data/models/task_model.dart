@@ -52,12 +52,99 @@ double? _taskPercent(dynamic value) {
   return double.tryParse(value.toString().trim());
 }
 
+List<String> _taskPhotoUrls(dynamic value) {
+  if (value is! List) return const [];
+  return List.unmodifiable(
+    value.whereType<String>().where((value) {
+      final uri = Uri.tryParse(value);
+      return uri != null &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
+          uri.host.isNotEmpty;
+    }),
+  );
+}
+
 String? _taskNullableString(Iterable<dynamic> candidates) {
   for (final candidate in candidates) {
     final value = _taskString(candidate);
     if (value.isNotEmpty) return value;
   }
   return null;
+}
+
+List<TaskExecutionSegment> _taskExecutionSegments(dynamic value) {
+  if (value is! List) return const [];
+  return List.unmodifiable([
+    for (final segment in value.whereType<Map>())
+      TaskExecutionSegment(
+        segmentId: _taskString(segment['segmentId'] ?? segment['segment_id']),
+        startedAt: _taskString(segment['startedAt'] ?? segment['started_at']),
+        finishedAt: _taskNullableString([
+          segment['finishedAt'],
+          segment['finished_at'],
+        ]),
+        breakMinutes: _taskInt(
+          segment['breakMinutes'] ?? segment['break_minutes'],
+        ),
+        workedMinutes: _taskInt(
+          segment['workedMinutes'] ?? segment['worked_minutes'],
+        ),
+        closeReason: _taskNullableString([
+          segment['closeReason'],
+          segment['close_reason'],
+        ]),
+      ),
+  ]);
+}
+
+String? _taskExecutionNote(Map<String, dynamic> json) {
+  if (json.containsKey('executionNote')) {
+    return json['executionNote']?.toString();
+  }
+  if (json.containsKey('execution_note')) {
+    return json['execution_note']?.toString();
+  }
+  final latest = json['executionLatest'] as Map<String, dynamic>? ?? {};
+  return _taskNullableString([
+    latest['executionNote'],
+    latest['execution_note'],
+    latest['note'],
+    latest['dailyNotes'],
+    json['dailyNotes'],
+  ]);
+}
+
+String? _taskStartedAt(
+  Map<String, dynamic> json,
+  List<TaskExecutionSegment> segments,
+) {
+  String? firstStart;
+  DateTime? firstTime;
+  for (final segment in segments) {
+    final time = DateTime.tryParse(segment.startedAt);
+    if (time != null && (firstTime == null || time.isBefore(firstTime))) {
+      firstStart = segment.startedAt;
+      firstTime = time;
+    }
+  }
+  final latest = json['executionLatest'] as Map<String, dynamic>? ?? {};
+  return _taskNullableString([
+    json['actual_start'],
+    json['actualStart'],
+    json['startedAt'],
+    json['started_at'],
+    json['actualStartTime'],
+    json['actual_start_time'],
+    firstStart,
+    latest['startedAt'],
+    latest['started_at'],
+    latest['actualStartTime'],
+    latest['actual_start_time'],
+    json['startWorkTime'],
+    json['start_work_time'],
+    json['activeSegmentStartedAt'],
+    json['active_segment_started_at'],
+  ]);
 }
 
 double _normalizeTaskPlanHours(double value) {
@@ -165,6 +252,7 @@ class TaskModel {
   final String targetFinishTime;
   final String createdAt;
   final String? startedAt;
+  final String? activeSegmentStartedAt;
   final String? completedAt;
   final String taskCategory;
   final String jobDescription;
@@ -173,6 +261,12 @@ class TaskModel {
   final String ownerName;
   final double totalActualHours;
   final double? submittedProgressPercent;
+  final String? executionNote;
+  final List<TaskExecutionSegment> executionSegments;
+  final bool isTechnical;
+  final List<String> photosBefore;
+  final List<String> photosProcess;
+  final List<String> photosAfter;
   final bool hasMonitoringRecord;
   final bool isRework;
   final bool isOvertime;
@@ -184,6 +278,10 @@ class TaskModel {
   final int accumulatedMinutes;
   final int verifiedMinutes;
   final bool projectionReady;
+  final int? executionBudgetMinutes;
+  final String? executionDeadline;
+  final String? continuationOf;
+  final String? replacedByPlanId;
 
   TaskModel({
     required this.plandailyId,
@@ -203,6 +301,7 @@ class TaskModel {
     this.targetFinishTime = '-',
     required this.createdAt,
     this.startedAt,
+    this.activeSegmentStartedAt,
     this.completedAt,
     required this.taskCategory,
     required this.jobDescription,
@@ -211,6 +310,12 @@ class TaskModel {
     required this.ownerName,
     required this.totalActualHours,
     this.submittedProgressPercent,
+    this.executionNote,
+    this.executionSegments = const [],
+    this.isTechnical = true,
+    this.photosBefore = const [],
+    this.photosProcess = const [],
+    this.photosAfter = const [],
     this.hasMonitoringRecord = false,
     this.isRework = false,
     this.isOvertime = false,
@@ -222,10 +327,18 @@ class TaskModel {
     this.accumulatedMinutes = 0,
     this.verifiedMinutes = 0,
     this.projectionReady = false,
+    this.executionBudgetMinutes,
+    this.executionDeadline,
+    this.continuationOf,
+    this.replacedByPlanId,
   });
 
   /// Factory constructor for deserializing JSON from API responses.
   factory TaskModel.fromJson(Map<String, dynamic> json) {
+    final photos = json['photos'] as Map<String, dynamic>? ?? {};
+    final segments = _taskExecutionSegments(
+      json['executionSegments'] ?? json['execution_segments'],
+    );
     return TaskModel(
       plandailyId: _taskString(json['planId'] ?? json['plandailyId']),
       coreId: _taskString(json['coreId']),
@@ -234,7 +347,9 @@ class TaskModel {
       panelName: _taskString(json['panelName']),
       jobName: _taskString(json['jobName']),
       divisionName: _taskString(json['divisionName']),
-      status: _taskString(json['status']),
+      status: _taskString(
+        json['execution_status'] ?? json['executionStatus'] ?? json['status'],
+      ).trim().toUpperCase(),
       isPanelLocked: _taskBool(json['isPanelLocked']),
       dailyTargetHours: _taskHours(json['dailyTargetHours']),
       targetHoursRevised: _taskHours(json['targetHoursRevised']),
@@ -243,8 +358,16 @@ class TaskModel {
       startTime: _taskString(json['startTime'], fallback: '-'),
       targetFinishTime: _taskString(json['targetFinishTime'], fallback: '-'),
       createdAt: _taskString(json['createdAt']),
-      startedAt: _taskNullableString([json['startedAt']]),
-      completedAt: _taskNullableString([json['completedAt']]),
+      startedAt: _taskStartedAt(json, segments),
+      activeSegmentStartedAt: _taskNullableString([
+        json['activeSegmentStartedAt'],
+        json['active_segment_started_at'],
+      ]),
+      completedAt: _taskNullableString([
+        json['completedAt'],
+        json['completed_at'],
+        json['actual_finish'],
+      ]),
       taskCategory: _taskString(json['taskCategory']),
       jobDescription: _taskString(
         json['jobDescription'] ??
@@ -259,8 +382,18 @@ class TaskModel {
         json['submittedProgressPercent'] ??
             json['submitted_progress_percent'] ??
             json['progressPercent'] ??
+            json['progress_percent'] ??
             json['actualProgressPercent'],
       ),
+      executionNote: _taskExecutionNote(json),
+      executionSegments: segments,
+      isTechnical: _taskBool(
+        json['isTechnical'] ?? json['is_technical'],
+        fallback: true,
+      ),
+      photosBefore: _taskPhotoUrls(photos['before']),
+      photosProcess: _taskPhotoUrls(photos['process']),
+      photosAfter: _taskPhotoUrls(photos['after']),
       hasMonitoringRecord: _taskBool(json['hasMonitoringRecord']),
       isRework: _taskBool(json['isRework']),
       isOvertime: _taskBool(json['isOvertime']),
@@ -268,15 +401,15 @@ class TaskModel {
       approvalState: _taskNullableString([
         json['approvalState'],
         json['approval_state'],
-      ]),
+      ])?.toUpperCase(),
       executionState: _taskNullableString([
         json['executionState'],
         json['execution_state'],
-      ]),
+      ])?.toUpperCase(),
       ledgerState: _taskNullableString([
         json['ledgerState'],
         json['ledger_state'],
-      ]),
+      ])?.toUpperCase(),
       version: json.containsKey('version') ? _taskInt(json['version']) : null,
       accumulatedMinutes: _taskInt(
         json['accumulatedMinutes'] ?? json['accumulatedWorkMinutes'],
@@ -285,12 +418,28 @@ class TaskModel {
         json['verifiedMinutes'] ?? json['persistedWorkMinutes'],
       ),
       projectionReady: _taskBool(json['projectionReady']),
+      executionBudgetMinutes: int.tryParse(
+        '${json['executionBudgetMinutes'] ?? json['execution_budget_minutes'] ?? ''}',
+      ),
+      executionDeadline: _taskNullableString([
+        json['executionDeadline'],
+        json['execution_deadline'],
+      ]),
+      replacedByPlanId: _taskNullableString([
+        json['replacedByPlanId'],
+        json['replaced_by_plan_id'],
+      ]),
+      continuationOf: _taskNullableString([
+        json['continuationOf'],
+        json['continuation_of'],
+      ]),
     );
   }
 
   /// Factory khusus untuk payload GET /tasks yang masih campur nested task,
   /// alias snake_case, dan field progres aktual.
   factory TaskModel.fromTaskApiJson(Map<String, dynamic> json) {
+    final photos = json['photos'] as Map<String, dynamic>? ?? {};
     final division = json['division'] as Map<String, dynamic>? ?? {};
     final unit = json['unit'] as Map<String, dynamic>? ?? {};
     final task = json['task'] as Map<String, dynamic>? ?? {};
@@ -299,6 +448,9 @@ class TaskModel {
         json['countdownCumulative'] as Map<String, dynamic>? ?? {};
     final executionLatest =
         json['executionLatest'] as Map<String, dynamic>? ?? {};
+    final segments = _taskExecutionSegments(
+      json['executionSegments'] ?? json['execution_segments'],
+    );
 
     final dailyTargetHours =
         _taskPlanHours([
@@ -331,13 +483,14 @@ class TaskModel {
           dailyTargetHours,
     );
     final actualProgressPercent = _taskPercent(
-      executionLatest['progressPercent'] ??
+      json['submittedProgressPercent'] ??
+          json['submitted_progress_percent'] ??
+          json['progressPercent'] ??
+          json['progress_percent'] ??
+          executionLatest['progressPercent'] ??
           executionLatest['progress_percent'] ??
           executionLatest['actualProgressPercent'] ??
           executionLatest['actual_progress_percent'] ??
-          json['submittedProgressPercent'] ??
-          json['submitted_progress_percent'] ??
-          json['progressPercent'] ??
           json['actualProgressPercent'] ??
           json['actual_progress_percent'] ??
           countdownCumulative['progressPercent'] ??
@@ -398,18 +551,7 @@ class TaskModel {
               ? (actualProgressPercent / 100.0) * dailyTargetHours
               : 0.0);
 
-    final startedAt = _taskNullableString([
-      executionLatest['startedAt'],
-      executionLatest['started_at'],
-      executionLatest['actualStartTime'],
-      executionLatest['actual_start_time'],
-      json['startedAt'],
-      json['started_at'],
-      json['actualStartTime'],
-      json['actual_start_time'],
-      json['startWorkTime'],
-      json['start_work_time'],
-    ]);
+    final startedAt = _taskStartedAt(json, segments);
     final completedAt = _taskNullableString([
       executionLatest['completedAt'],
       executionLatest['completed_at'],
@@ -417,6 +559,7 @@ class TaskModel {
       executionLatest['actual_finish_time'],
       json['completedAt'],
       json['completed_at'],
+      json['actual_finish'],
       json['actualFinishTime'],
       json['actual_finish_time'],
       json['finishWorkTime'],
@@ -524,11 +667,18 @@ class TaskModel {
             json['division_name'],
         fallback: '-',
       ),
-      status: _normalizeTaskStatusValue(
-        _taskString(json['status'], fallback: 'PLAN'),
-        remainingHours: remainingHours,
-        actualProgressPercent: actualProgressPercent,
-      ),
+      status: json['executionState'] != null || json['execution_state'] != null
+          ? _taskString(
+              json['execution_status'] ??
+                  json['executionStatus'] ??
+                  json['status'],
+              fallback: 'PLAN',
+            ).trim().toUpperCase()
+          : _normalizeTaskStatusValue(
+              _taskString(json['status'], fallback: 'PLAN'),
+              remainingHours: remainingHours,
+              actualProgressPercent: actualProgressPercent,
+            ),
       isPanelLocked:
           _taskBool(
             json['isPanelLocked'] ??
@@ -551,6 +701,10 @@ class TaskModel {
         fallback: DateTime.now().toUtc().toIso8601String(),
       ),
       startedAt: startedAt,
+      activeSegmentStartedAt: _taskNullableString([
+        json['activeSegmentStartedAt'],
+        json['active_segment_started_at'],
+      ]),
       completedAt: completedAt,
       taskCategory: _taskString(
         json['taskCategory'] ?? task['taskCategory'] ?? task['task_category'],
@@ -577,6 +731,19 @@ class TaskModel {
       ),
       totalActualHours: resolvedTotalActualHours,
       submittedProgressPercent: actualProgressPercent,
+      executionNote: _taskExecutionNote(json),
+      executionSegments: segments,
+      isTechnical: _taskBool(
+        json['isTechnical'] ??
+            json['is_technical'] ??
+            task['isTechnical'] ??
+            task['is_teknis'] ??
+            division['isteknis'],
+        fallback: true,
+      ),
+      photosBefore: _taskPhotoUrls(photos['before']),
+      photosProcess: _taskPhotoUrls(photos['process']),
+      photosAfter: _taskPhotoUrls(photos['after']),
       hasMonitoringRecord: hasMonitoringRecord,
       isRework: _taskBool(
         task['is_rework'] ?? task['isRework'] ?? json['isRework'],
@@ -590,15 +757,15 @@ class TaskModel {
       approvalState: _taskNullableString([
         json['approvalState'],
         json['approval_state'],
-      ]),
+      ])?.toUpperCase(),
       executionState: _taskNullableString([
         json['executionState'],
         json['execution_state'],
-      ]),
+      ])?.toUpperCase(),
       ledgerState: _taskNullableString([
         json['ledgerState'],
         json['ledger_state'],
-      ]),
+      ])?.toUpperCase(),
       version: json.containsKey('version') ? _taskInt(json['version']) : null,
       accumulatedMinutes: _taskInt(
         json['accumulatedMinutes'] ??
@@ -613,6 +780,21 @@ class TaskModel {
       projectionReady: _taskBool(
         json['projectionReady'] ?? json['projection_ready'],
       ),
+      executionBudgetMinutes: int.tryParse(
+        '${json['executionBudgetMinutes'] ?? json['execution_budget_minutes'] ?? ''}',
+      ),
+      executionDeadline: _taskNullableString([
+        json['executionDeadline'],
+        json['execution_deadline'],
+      ]),
+      replacedByPlanId: _taskNullableString([
+        json['replacedByPlanId'],
+        json['replaced_by_plan_id'],
+      ]),
+      continuationOf: _taskNullableString([
+        json['continuationOf'],
+        json['continuation_of'],
+      ]),
     );
   }
 
@@ -635,6 +817,7 @@ class TaskModel {
     'targetFinishTime': targetFinishTime,
     'createdAt': createdAt,
     'startedAt': startedAt,
+    'activeSegmentStartedAt': activeSegmentStartedAt,
     'completedAt': completedAt,
     'taskCategory': taskCategory,
     'jobDescription': jobDescription,
@@ -642,6 +825,25 @@ class TaskModel {
     'lockedByName': lockedByName,
     'ownerName': ownerName,
     'totalActualHours': totalActualHours,
+    'submittedProgressPercent': submittedProgressPercent,
+    'executionNote': executionNote,
+    'isTechnical': isTechnical,
+    'photos': {
+      'before': photosBefore,
+      'process': photosProcess,
+      'after': photosAfter,
+    },
+    'executionSegments': [
+      for (final segment in executionSegments)
+        {
+          'segmentId': segment.segmentId,
+          'startedAt': segment.startedAt,
+          'finishedAt': segment.finishedAt,
+          'breakMinutes': segment.breakMinutes,
+          'workedMinutes': segment.workedMinutes,
+          'closeReason': segment.closeReason,
+        },
+    ],
     'hasMonitoringRecord': hasMonitoringRecord,
     'isRework': isRework,
     'isOvertime': isOvertime,
@@ -653,6 +855,10 @@ class TaskModel {
     'accumulatedMinutes': accumulatedMinutes,
     'verifiedMinutes': verifiedMinutes,
     'projectionReady': projectionReady,
+    'executionBudgetMinutes': executionBudgetMinutes,
+    'executionDeadline': executionDeadline,
+    'continuationOf': continuationOf,
+    'replacedByPlanId': replacedByPlanId,
   };
 
   /// Converts this data model to a domain entity.
@@ -681,6 +887,7 @@ class TaskModel {
     targetFinishTime: targetFinishTime,
     createdAt: createdAt,
     startedAt: startedAt,
+    activeSegmentStartedAt: activeSegmentStartedAt,
     completedAt: completedAt,
     taskCategory: taskCategory,
     jobDescription: jobDescription,
@@ -689,6 +896,12 @@ class TaskModel {
     ownerName: ownerName,
     totalActualHours: totalActualHours,
     submittedProgressPercent: submittedProgressPercent,
+    executionNote: executionNote,
+    executionSegments: executionSegments,
+    isTechnical: isTechnical,
+    photosBefore: photosBefore,
+    photosProcess: photosProcess,
+    photosAfter: photosAfter,
     hasMonitoringRecord: hasMonitoringRecord,
     isRework: isRework,
     isOvertime: isOvertime,
@@ -700,6 +913,10 @@ class TaskModel {
     accumulatedMinutes: accumulatedMinutes,
     verifiedMinutes: verifiedMinutes,
     projectionReady: projectionReady,
+    executionBudgetMinutes: executionBudgetMinutes,
+    executionDeadline: executionDeadline,
+    continuationOf: continuationOf,
+    replacedByPlanId: replacedByPlanId,
   );
 
   /// Creates a copy of this model with some fields replaced.
@@ -723,6 +940,7 @@ class TaskModel {
     String? targetFinishTime,
     String? createdAt,
     String? startedAt,
+    String? activeSegmentStartedAt,
     String? completedAt,
     String? taskCategory,
     String? jobDescription,
@@ -730,6 +948,13 @@ class TaskModel {
     String? lockedByName,
     String? ownerName,
     double? totalActualHours,
+    double? submittedProgressPercent,
+    String? executionNote,
+    List<TaskExecutionSegment>? executionSegments,
+    bool? isTechnical,
+    List<String>? photosBefore,
+    List<String>? photosProcess,
+    List<String>? photosAfter,
     bool? hasMonitoringRecord,
     bool? isRework,
     bool? isOvertime,
@@ -741,6 +966,10 @@ class TaskModel {
     int? accumulatedMinutes,
     int? verifiedMinutes,
     bool? projectionReady,
+    int? executionBudgetMinutes,
+    String? executionDeadline,
+    String? continuationOf,
+    String? replacedByPlanId,
   }) {
     return TaskModel(
       plandailyId: plandailyId ?? this.plandailyId,
@@ -760,6 +989,8 @@ class TaskModel {
       targetFinishTime: targetFinishTime ?? this.targetFinishTime,
       createdAt: createdAt ?? this.createdAt,
       startedAt: startedAt ?? this.startedAt,
+      activeSegmentStartedAt:
+          activeSegmentStartedAt ?? this.activeSegmentStartedAt,
       completedAt: completedAt ?? this.completedAt,
       taskCategory: taskCategory ?? this.taskCategory,
       jobDescription: jobDescription ?? this.jobDescription,
@@ -767,6 +998,14 @@ class TaskModel {
       lockedByName: lockedByName ?? this.lockedByName,
       ownerName: ownerName ?? this.ownerName,
       totalActualHours: totalActualHours ?? this.totalActualHours,
+      submittedProgressPercent:
+          submittedProgressPercent ?? this.submittedProgressPercent,
+      executionNote: executionNote ?? this.executionNote,
+      executionSegments: executionSegments ?? this.executionSegments,
+      isTechnical: isTechnical ?? this.isTechnical,
+      photosBefore: photosBefore ?? this.photosBefore,
+      photosProcess: photosProcess ?? this.photosProcess,
+      photosAfter: photosAfter ?? this.photosAfter,
       hasMonitoringRecord: hasMonitoringRecord ?? this.hasMonitoringRecord,
       isRework: isRework ?? this.isRework,
       isOvertime: isOvertime ?? this.isOvertime,
@@ -778,6 +1017,11 @@ class TaskModel {
       accumulatedMinutes: accumulatedMinutes ?? this.accumulatedMinutes,
       verifiedMinutes: verifiedMinutes ?? this.verifiedMinutes,
       projectionReady: projectionReady ?? this.projectionReady,
+      executionBudgetMinutes:
+          executionBudgetMinutes ?? this.executionBudgetMinutes,
+      executionDeadline: executionDeadline ?? this.executionDeadline,
+      continuationOf: continuationOf ?? this.continuationOf,
+      replacedByPlanId: replacedByPlanId ?? this.replacedByPlanId,
     );
   }
 }

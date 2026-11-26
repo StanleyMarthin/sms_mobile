@@ -509,6 +509,12 @@ class TaskDetailModel {
 
 /// Top-level model for a single task in the GET /api/v1/tasks response.
 class ViewTaskModel {
+  final String? executionState;
+  final String actualStartTime;
+  final String actualFinishTime;
+  final int? actualMinutes;
+  final bool isV2Plan;
+  final double? submittedProgressPercent;
   final String planDailyId;
   final TaskDivisionModel division;
   final TaskUnitModel unit;
@@ -523,6 +529,12 @@ class ViewTaskModel {
   final List<String> photosAfter;
 
   ViewTaskModel({
+    this.executionState,
+    this.actualStartTime = '--:--',
+    this.actualFinishTime = '--:--',
+    this.actualMinutes,
+    this.isV2Plan = false,
+    this.submittedProgressPercent,
     required this.planDailyId,
     required this.division,
     required this.unit,
@@ -618,7 +630,46 @@ class ViewTaskModel {
       json['target_finish_hours'],
     ]);
 
+    final segments =
+        (json['executionSegments'] ?? json['execution_segments'] ?? []) as List;
+    final executionSegments = segments.whereType<Map>().toList();
+    final minutes =
+        json['accumulatedMinutes'] ?? json['accumulated_work_minutes'];
     return ViewTaskModel(
+      executionState: (json['executionState'] ?? json['execution_state'])
+          ?.toString()
+          .trim()
+          .toUpperCase(),
+      actualStartTime: TimeParser.pickClock([
+        json['startedAt'],
+        json['started_at'],
+        json['actual_start'],
+        json['actualStartTime'],
+        if (executionSegments.isNotEmpty) ...[
+          executionSegments.first['startedAt'],
+          executionSegments.first['started_at'],
+        ],
+      ], fallback: '--:--'),
+      actualFinishTime: TimeParser.pickClock([
+        json['completedAt'],
+        json['completed_at'],
+        json['actual_finish'],
+        json['actualFinishTime'],
+        if (executionSegments.isNotEmpty) ...[
+          executionSegments.last['finishedAt'],
+          executionSegments.last['finished_at'],
+        ],
+      ], fallback: '--:--'),
+      actualMinutes: minutes == null ? null : _asInt(minutes),
+      isV2Plan:
+          json['isV2Plan'] == true ||
+          json['executionState'] != null ||
+          json['execution_state'] != null,
+      submittedProgressPercent: double.tryParse(
+        (json['submittedProgressPercent'] ?? json['progressPercent'])
+                ?.toString() ??
+            '',
+      ),
       planDailyId: _asString(json['planDailyId']),
       division: TaskDivisionModel.fromJson(
         json['division'] as Map<String, dynamic>,
@@ -634,7 +685,7 @@ class ViewTaskModel {
         topLevelFinish: topLevelFinish,
         cumulativeJson: cumulativeJson,
       ),
-      status: _asString(json['status'], fallback: 'PLAN'),
+      status: _asString(json['status'], fallback: 'PLAN').trim().toUpperCase(),
       checkpointHistory: checkpointItems,
       finalValidations: finalValidationItems.isNotEmpty
           ? finalValidationItems
@@ -657,7 +708,13 @@ class ViewTaskModel {
   }
 
   Map<String, dynamic> toJson() => {
+    'actualStartTime': actualStartTime,
+    'executionState': executionState,
+    'actualFinishTime': actualFinishTime,
+    'accumulatedMinutes': actualMinutes,
     'planDailyId': planDailyId,
+    'isV2Plan': isV2Plan,
+    'submittedProgressPercent': submittedProgressPercent,
     'division': division.toJson(),
     'unit': unit.toJson(),
     'employee': employee.toJson(),
@@ -674,6 +731,12 @@ class ViewTaskModel {
   };
 
   ViewTaskEntity toEntity() => ViewTaskEntity(
+    executionState: executionState,
+    actualStartTime: actualStartTime,
+    actualFinishTime: actualFinishTime,
+    actualMinutes: actualMinutes,
+    isV2Plan: isV2Plan,
+    submittedProgressPercent: submittedProgressPercent,
     planDailyId: planDailyId,
     division: division.toEntity(),
     unit: unit.toEntity(),

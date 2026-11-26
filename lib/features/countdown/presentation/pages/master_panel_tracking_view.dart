@@ -1,6 +1,6 @@
 /*
-Tujuan: UI Tracking Master Panel di modul Countdown.
-Caller: GroupedUnitMonitoringPage mode Tracking Panel.
+Tujuan: UI Master Panel operasional pada Pendataan Unit.
+Caller: UnitPreparationPage pada pilihan Master Panel.
 Dependensi: CountdownRepository, RemotePrDataSource, RemoteWovDataSource, WorkOrderRepository, ApiEndpoints, AppColors.
 Main Functions: MasterPanelTrackingView.
 Side Effects: HTTP read tracking; create Countdown, PR, WO, dan WOV sesuai permission.
@@ -8,7 +8,6 @@ Side Effects: HTTP read tracking; create Countdown, PR, WO, dan WOV sesuai permi
 
 import 'package:flutter/material.dart';
 import 'dart:math';
-import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/di/injection.dart';
 import '../../../../core/constants/app_colors.dart';
@@ -19,15 +18,12 @@ import '../../../../core/session/session_manager.dart';
 import '../../../../core/utils/snackbar_helper.dart';
 import '../../../pr/data/datasources/remote_pr_datasource.dart';
 import '../../../pr/data/models/pr_item.dart';
-import '../../../pr/presentation/pages/pr_detail_page.dart';
 import '../../../work_order/domain/repositories/work_order_repository.dart';
-import '../../../work_order/presentation/bloc/work_order_bloc.dart';
-import '../../../work_order/presentation/pages/wo_detail_page.dart';
 import '../../../wov/data/datasources/remote_wov_datasource.dart';
-import '../../../wov/presentation/pages/wov_detail_page.dart';
 import '../../domain/entities/countdown_entities.dart';
 import '../../domain/repositories/countdown_repository.dart';
 import '../widgets/countdown_shared.dart';
+import '../widgets/part_process_list.dart';
 
 bool canCreateMasterPanelCountdown(Set<String> permissionCodes) {
   return permissionCodes.contains(Perms.unitCatalogCreateJobdesc);
@@ -62,10 +58,12 @@ class MasterPanelTrackingView extends StatefulWidget {
     super.key,
     required this.unit,
     required this.repository,
+    this.onCreate,
   });
 
   final CountdownUnit unit;
   final CountdownRepository repository;
+  final Future<bool> Function(List<MasterPanelTrackingPart> records)? onCreate;
 
   @override
   State<MasterPanelTrackingView> createState() =>
@@ -74,6 +72,8 @@ class MasterPanelTrackingView extends StatefulWidget {
 
 class _MasterPanelTrackingViewState extends State<MasterPanelTrackingView> {
   bool _loading = true;
+  bool _creating = false;
+  String? _error;
   MasterPanelTracking? _tracking;
   String _query = '';
 
@@ -84,6 +84,10 @@ class _MasterPanelTrackingViewState extends State<MasterPanelTrackingView> {
   }
 
   Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final tracking = await widget.repository.getMasterPanelTracking(
         widget.unit.carId,
@@ -95,18 +99,72 @@ class _MasterPanelTrackingViewState extends State<MasterPanelTrackingView> {
       });
     } catch (error) {
       if (!mounted) return;
-      setState(() => _loading = false);
-      AppNotification.showError(
-        context,
-        friendlyMessage(error, fallback: 'Gagal memuat tracking panel'),
-      );
+      setState(() {
+        _loading = false;
+        _error = friendlyMessage(
+          error,
+          fallback: 'Master Panel belum dapat dimuat.',
+        );
+      });
+    }
+  }
+
+  Future<void> _create() async {
+    final tracking = _tracking;
+    if (tracking == null || _creating) return;
+    setState(() => _creating = true);
+    try {
+      final records = tracking.components
+          .expand((component) => component.panels)
+          .expand((panel) => panel.parts)
+          .toList();
+      if (await widget.onCreate!(records)) await _load();
+    } finally {
+      if (mounted) setState(() => _creating = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Column(
+    children: [
+      if (widget.onCreate != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed:
+                  _loading || _creating || _tracking == null || _error != null
+                  ? null
+                  : _create,
+              icon: const Icon(Icons.add),
+              label: const Text('Tambah Panel / Part'),
+              style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+            ),
+          ),
+        ),
+      Expanded(child: _buildTrackingContent(context)),
+    ],
+  );
+
+  Widget _buildTrackingContent(BuildContext context) {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              OutlinedButton(onPressed: _load, child: const Text('Coba lagi')),
+            ],
+          ),
+        ),
+      );
     }
     final tracking = _tracking;
     if (tracking == null || tracking.summary.total == 0) {
@@ -348,6 +406,13 @@ class _PartCard extends StatelessWidget {
                 color: AppColors.textPrimary,
               ),
             ),
+            if (part.parentName != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Bagian dari: ${part.parentName}',
+                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
+            ],
             if (part.aliasName != null) ...[
               const SizedBox(height: 2),
               Text(
@@ -470,26 +535,13 @@ class _MasterPanelDetailSheetState extends State<_MasterPanelDetailSheet> {
                   countdownCount: detail.countdownCount,
                   prCount: detail.prActivities.length,
                 ),
-                if (detail.countdownActivities.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  ...detail.countdownActivities.map(
-                    (job) => _CountdownActivityTile(job: job),
-                  ),
-                ],
-                if (detail.prActivities.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  ...detail.prActivities.map((pr) => _PrActivityTile(pr: pr)),
-                ],
-                if (detail.woActivities.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  ...detail.woActivities.map((wo) => _WoActivityTile(wo: wo)),
-                ],
-                if (detail.wovActivities.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  ...detail.wovActivities.map(
-                    (wov) => _WovActivityTile(wov: wov),
-                  ),
-                ],
+                const SizedBox(height: 8),
+                PartProcessList(
+                  unitId: widget.unitId,
+                  detail: detail,
+                  repository: widget.repository,
+                  onChanged: _reloadDetail,
+                ),
                 if (_canCreateCountdownFromSession() ||
                     _canCreatePrFromSession() ||
                     _canCreateWoFromSession() ||
@@ -650,141 +702,6 @@ class _MasterPanelDetailSheetState extends State<_MasterPanelDetailSheet> {
     await widget.onChanged();
     if (!mounted) return;
     AppNotification.showSuccess(context, 'WOV berhasil dibuat.');
-  }
-}
-
-class _CountdownActivityTile extends StatelessWidget {
-  const _CountdownActivityTile({required this.job});
-
-  final MasterPanelCountdownActivity job;
-
-  @override
-  Widget build(BuildContext context) {
-    return _MiniActivityTile(
-      icon: Icons.timer,
-      title: job.label,
-      subtitle: 'Countdown • ${job.status}',
-      onTap: null,
-    );
-  }
-}
-
-class _PrActivityTile extends StatelessWidget {
-  const _PrActivityTile({required this.pr});
-
-  final MasterPanelPrActivity pr;
-
-  @override
-  Widget build(BuildContext context) {
-    return _MiniActivityTile(
-      icon: Icons.receipt_long,
-      title: pr.prNumber,
-      subtitle:
-          '${pr.accTracking} • Qty ${_formatQty(pr.qty)}${pr.targetDate == null ? '' : ' • ${pr.targetDate}'}',
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => PrDetailPage(reqId: pr.reqId)),
-      ),
-    );
-  }
-}
-
-class _WoActivityTile extends StatelessWidget {
-  const _WoActivityTile({required this.wo});
-
-  final MasterPanelWoActivity wo;
-
-  @override
-  Widget build(BuildContext context) {
-    return _MiniActivityTile(
-      icon: Icons.handyman,
-      title: wo.woNumber,
-      subtitle: '${wo.status} • ${wo.jobDetail}',
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => BlocProvider(
-            create: (_) => sl<WorkOrderBloc>(),
-            child: WoDetailPage(woId: wo.reqId),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _WovActivityTile extends StatelessWidget {
-  const _WovActivityTile({required this.wov});
-
-  final MasterPanelWovActivity wov;
-
-  @override
-  Widget build(BuildContext context) {
-    return _MiniActivityTile(
-      icon: Icons.local_shipping,
-      title: wov.wovNumber,
-      subtitle: '${wov.status ?? wov.accTracking} • ${wov.vendorName}',
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => WovDetailPage(reqId: wov.reqId),
-        ),
-      ),
-    );
-  }
-}
-
-class _MiniActivityTile extends StatelessWidget {
-  const _MiniActivityTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: AppColors.surfaceInput,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.border),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: AppColors.gold, size: 20),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      color: AppColors.textPrimary,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    subtitle,
-                    style: TextStyle(fontSize: 12, color: AppColors.textMuted),
-                  ),
-                ],
-              ),
-            ),
-            if (onTap != null)
-              Icon(Icons.chevron_right, color: AppColors.textMuted),
-          ],
-        ),
-      ),
-    );
   }
 }
 

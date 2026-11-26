@@ -88,9 +88,12 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
           final diffMinutes = now.difference(start).inMinutes;
 
           final targetMinutes = (task.dailyTargetHours * 60).toInt();
-          if (targetMinutes <= 0) continue;
+          final deadline = DateTime.tryParse(task.executionDeadline ?? '');
+          if (targetMinutes <= 0 && deadline == null) continue;
 
-          final remaining = targetMinutes - diffMinutes;
+          final remaining =
+              deadline?.difference(now).inMinutes ??
+              targetMinutes - diffMinutes;
 
           // Threshold check
           if (remaining <= 10 && remaining > 5) {
@@ -151,10 +154,16 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
         }
 
         if (startedAtDt != null) {
+          final deadline = DateTime.tryParse(t.executionDeadline ?? '');
+          final alarmStart = deadline == null ? startedAtDt : DateTime.now();
+          final targetHours = deadline == null
+              ? t.dailyTargetHours
+              : deadline.difference(alarmStart).inSeconds / 3600;
+          if (targetHours <= 0) continue;
           FCMService().scheduleTaskAlarms(
             taskId: t.plandailyId,
-            startedAt: startedAtDt,
-            targetHours: t.dailyTargetHours,
+            startedAt: alarmStart,
+            targetHours: targetHours,
             unitName: t.unitName,
           );
         }
@@ -560,7 +569,9 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
               TaskActionSuccess(
                 tasks: updatedTasks,
                 drafts: currentDrafts,
-                message: 'Pekerjaan selesai: ${updatedTask.jobName}',
+                message: task?.isV2 == true
+                    ? 'Sesi kerja ditutup: ${updatedTask.jobName}'
+                    : 'Pekerjaan selesai: ${updatedTask.jobName}',
               ),
             );
           },
@@ -572,7 +583,9 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
               TaskActionSuccess(
                 tasks: freshTasks,
                 drafts: currentDrafts,
-                message: 'Pekerjaan selesai: ${updatedTask.jobName}',
+                message: task?.isV2 == true
+                    ? 'Sesi kerja ditutup: ${updatedTask.jobName}'
+                    : 'Pekerjaan selesai: ${updatedTask.jobName}',
               ),
             );
           },
@@ -657,19 +670,25 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
         beforeUrl = uploaded;
       }
 
+      final v2Action = task.isV2
+          ? log.v2Action ?? 'finish'
+          : null;
       final updatedLog = log.copyWith(
         photoBefore: beforeUrl,
         photoProcess: processUrl,
         photoAfter: afterUrl,
         isV2: task.isV2,
-        commandId: task.isV2
-            ? _newV2CommandId(log.isDone ? 'finish' : 'hold', log.plandailyId)
+        v2Action: v2Action,
+        commandId: v2Action != null
+            ? _newV2CommandId(v2Action, log.plandailyId)
             : null,
         expectedVersion: task.version,
       );
 
       late TaskEntity lastUpdatedTask;
-      final isDoneSubmission = updatedLog.isDone;
+      final isDoneSubmission = v2Action != null
+          ? v2Action == 'finish'
+          : updatedLog.isDone;
       final result = await taskRepository.submitTaskExecution(updatedLog);
 
       bool isError = false;
@@ -709,9 +728,13 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
             TaskActionSuccess(
               tasks: updatedTasks,
               drafts: updatedDrafts,
-              message: isDoneSubmission
-                  ? 'Pekerjaan selesai disimpan'
-                  : 'Progress pekerjaan disimpan',
+              message: task.isV2
+                  ? (isDoneSubmission
+                        ? 'Sesi kerja ditutup'
+                        : 'Pekerjaan dijeda')
+                  : (isDoneSubmission
+                        ? 'Pekerjaan selesai disimpan'
+                        : 'Progress pekerjaan disimpan'),
             ),
           );
         },
@@ -720,9 +743,13 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
             TaskActionSuccess(
               tasks: freshTasks,
               drafts: updatedDrafts,
-              message: isDoneSubmission
-                  ? 'Pekerjaan selesai disimpan'
-                  : 'Progress pekerjaan disimpan',
+              message: task.isV2
+                  ? (isDoneSubmission
+                        ? 'Sesi kerja ditutup'
+                        : 'Pekerjaan dijeda')
+                  : (isDoneSubmission
+                        ? 'Pekerjaan selesai disimpan'
+                        : 'Progress pekerjaan disimpan'),
             ),
           );
         },

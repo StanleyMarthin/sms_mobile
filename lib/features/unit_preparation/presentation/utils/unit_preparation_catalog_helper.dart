@@ -300,7 +300,8 @@ class UnitPreparationCatalogHelper {
             'itemName': _textValue(row.itemName),
             'position': _textValue(row.position),
             'qtyNormal': _doubleValue(row.qtyNormal),
-            'isRestoration': false,
+            'isPanel': row.isPanel,
+            'isRestoration': row.isRestoration,
           };
           final empty =
               payload['code'] == null &&

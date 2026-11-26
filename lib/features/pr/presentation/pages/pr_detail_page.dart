@@ -12,6 +12,10 @@ import '../../data/datasources/remote_pr_datasource.dart';
 import '../../data/models/pr_header.dart';
 import '../../data/models/pr_item.dart';
 
+bool canApprovePurchaseRequest(SessionManager session, PRHeader? item) =>
+    session.mobileEnabled && session.hasPerm(Perms.prApprove) &&
+    item?.canApprove == true && (item?.accTracking?.startsWith('PENDING_') ?? false);
+
 class PrDetailPage extends StatefulWidget {
   final String reqId;
   const PrDetailPage({super.key, required this.reqId});
@@ -58,21 +62,7 @@ class _PrDetailPageState extends State<PrDetailPage> {
     );
   }
 
-  bool _canApprove() {
-    final acc = _header?.accTracking;
-    if (acc == null || acc == 'APPROVED') return false;
-    final session = sl<SessionManager>();
-    return switch (acc) {
-      'PENDING_ADV' =>
-        session.isAdvisorAccess && session.hasPerm(Perms.prApprove),
-      'PENDING_KP' => session.isKpAccess && session.hasPerm(Perms.prApprove),
-      'PENDING_MP' =>
-        session.isGlobalAccess && session.hasPerm(Perms.prApprove),
-      'PENDING_PUR' =>
-        !session.isFieldExecution && session.hasPerm(Perms.prApprove),
-      _ => false,
-    };
-  }
+  bool _canApprove() => canApprovePurchaseRequest(sl<SessionManager>(), _header);
 
   Future<void> _approve() async {
     if (!await _confirmDialog('Setujui PR ini?')) return;

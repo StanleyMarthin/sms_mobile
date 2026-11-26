@@ -7,6 +7,7 @@
 /// Note: `unitPartEntryId` has been removed from the backend schema.
 class WOVOrder {
   final String reqId;
+  final bool canApprove;
   final String? wovNumber;
   final String? carName;
   final String? vendorName;
@@ -29,6 +30,7 @@ class WOVOrder {
 
   WOVOrder({
     required this.reqId,
+    this.canApprove = false,
     this.wovNumber,
     this.carName,
     this.vendorName,
@@ -53,6 +55,7 @@ class WOVOrder {
   factory WOVOrder.fromJson(Map<String, dynamic> json) {
     return WOVOrder(
       reqId: '${json['reqId'] ?? json['id'] ?? ''}',
+      canApprove: json['canApprove'] == true || json['can_approve'] == true,
       wovNumber: json['wov_number'] as String? ?? json['wovNumber'] as String?,
       carName: json['car_name'] as String? ?? json['carName'] as String?,
       vendorName: json['vendor_name'] as String? ?? json['vendorName'] as String?,

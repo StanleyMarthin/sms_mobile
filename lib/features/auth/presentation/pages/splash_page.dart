@@ -1,13 +1,20 @@
+/*
+Tujuan: Opening mobile sambil bootstrap runtime dan verifikasi perangkat berjalan.
+Caller: createRouter(), route /splash.
+Dependensi: StanleyIntro, AuthBloc, SessionManager, DeviceSigningService.
+Main Functions: SplashPage.
+Side Effects: Init runtime, device-init, penyimpanan attestation dan navigasi.
+*/
 import 'dart:io' show Platform;
 
 import 'package:android_id/android_id.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../../../core/constants/app_colors.dart';
 import '../../../../core/config/app_config.dart';
 import '../../../../core/di/injection.dart';
 import '../../../../core/security/device_signing_service.dart';
@@ -16,32 +23,25 @@ import '../../../../core/utils/snackbar_helper.dart';
 import '../bloc/auth_bloc.dart';
 import '../bloc/auth_event.dart';
 import '../bloc/auth_state.dart';
+import '../widgets/stanley_intro.dart';
 
-/// Animated splash screen with **device attestation** flow.
-///
-/// On startup:
-/// 1. Collect device info (deviceId, model, OS, appVersion)
-/// 2. Call POST /auth/device-init (simulated in MVP)
-/// 3. If versionStatus == 'LATEST' → store tempToken, go to /login
-/// 4. If versionStatus == 'FORCE_UPDATE' → show update dialog
-///
-/// The [tempToken] obtained here is ONLY valid for the login endpoint.
 class SplashPage extends StatefulWidget {
-  const SplashPage({super.key});
+  const SplashPage({super.key, this.initializeRuntime});
+
+  final Future<void> Function()? initializeRuntime;
 
   @override
   State<SplashPage> createState() => _SplashPageState();
 }
 
-class _SplashPageState extends State<SplashPage>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _fadeAnimation;
-  late final Animation<double> _scaleAnimation;
+class _SplashPageState extends State<SplashPage> {
   late final AuthBloc _authBloc;
 
-  String _statusMessage = 'Memuat...';
+  String _statusMessage = 'Menyiapkan aplikasi...';
   bool _hasError = false;
+  bool _runtimeReady = false;
+  bool _initializing = false;
+  String? _destination;
   String? _errorTitle;
   String? _downloadUrl;
   String? _currentDeviceId;
@@ -52,48 +52,48 @@ class _SplashPageState extends State<SplashPage>
 
     _authBloc = sl<AuthBloc>();
 
-    _controller = AnimationController(
-      vsync: this,
-      duration: Duration(milliseconds: 1500),
-    );
-
-    _fadeAnimation = CurvedAnimation(parent: _controller, curve: Curves.easeIn);
-
-    _scaleAnimation = Tween<double>(
-      begin: 0.6,
-      end: 1.0,
-    ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutBack));
-
-    _controller.forward();
-
-    // Start device attestation after animation settles
-    Future.delayed(Duration(milliseconds: 800), _startDeviceInit);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _startDeviceInit());
   }
 
   @override
   void dispose() {
     _authBloc.close();
-    _controller.dispose();
     super.dispose();
   }
 
   // ── Device Attestation Flow ────────────────────────────
   Future<void> _startDeviceInit() async {
-    if (!mounted) return;
-    if (sl<SessionManager>().isLoggedIn) {
-      context.go('/home');
-      return;
+    if (!mounted || _initializing) return;
+    _initializing = true;
+    try {
+      if (!_runtimeReady) {
+        await widget.initializeRuntime?.call();
+        _runtimeReady = true;
+      }
+      if (!mounted) return;
+      if (sl<SessionManager>().isLoggedIn) {
+        setState(() => _destination = '/home');
+        return;
+      }
+      setState(() => _statusMessage = 'Verifikasi perangkat...');
+      final deviceInfo = await _collectDeviceInfo();
+      if (!mounted) return;
+      _currentDeviceId = deviceInfo['deviceId'] as String?;
+      _authBloc.add(DeviceInitRequested(deviceInfo: deviceInfo));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _hasError = true;
+        _errorTitle = 'Aplikasi Belum Siap';
+        _statusMessage = 'Aplikasi belum dapat dimuat. Silakan coba lagi.';
+      });
+    } finally {
+      _initializing = false;
     }
-    setState(() => _statusMessage = 'Verifikasi perangkat...');
-
-    final deviceInfo = await _collectDeviceInfo();
-    if (!mounted) return;
-
-    _currentDeviceId = deviceInfo['deviceId'] as String?;
-    _authBloc.add(DeviceInitRequested(deviceInfo: deviceInfo));
   }
 
   void _onAuthState(BuildContext context, AuthState state) async {
+    if (!mounted) return;
     if (state is DeviceInitSuccess) {
       final result = state.result;
       if (result.isLatest) {
@@ -114,10 +114,10 @@ class _SplashPageState extends State<SplashPage>
           deviceId: _currentDeviceId ?? '',
         );
         await DeviceSigningService().markRegistered();
-        setState(() => _statusMessage = 'Perangkat terverifikasi ✓');
-        Future.delayed(Duration(milliseconds: 500), () {
-          if (!mounted) return;
-          this.context.go('/login');
+        if (!mounted) return;
+        setState(() {
+          _statusMessage = 'Perangkat terverifikasi';
+          _destination = '/login';
         });
       } else if (result.isForceUpdate) {
         setState(() {
@@ -218,103 +218,48 @@ class _SplashPageState extends State<SplashPage>
     return BlocListener<AuthBloc, AuthState>(
       bloc: _authBloc,
       listener: _onAuthState,
-      child: Scaffold(
-        body: Container(
-          width: double.infinity,
-          height: double.infinity,
-          decoration: BoxDecoration(
-            gradient: AppColors.backgroundGradient,
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Spacer(flex: 3),
-
-              // ── Animated Logo ────────────────────────────────
-              FadeTransition(
-                opacity: _fadeAnimation,
-                child: ScaleTransition(
-                  scale: _scaleAnimation,
-                  child: Container(
-                    width: 130,
-                    height: 130,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: AppColors.gold, width: 2.5),
-                      boxShadow: [
-                        BoxShadow(
-                          color: AppColors.gold.withValues(alpha: 0.3),
-                          blurRadius: 30,
-                          spreadRadius: 5,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: const SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: Brightness.light,
+          statusBarBrightness: Brightness.dark,
+          systemNavigationBarColor: introBackground,
+          systemNavigationBarIconBrightness: Brightness.light,
+        ),
+        child: Scaffold(
+          backgroundColor: introBackground,
+          body: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        height: (constraints.maxHeight * .54).clamp(180, 420),
+                        width: constraints.maxWidth,
+                        child: StanleyIntro(
+                          paused: _hasError,
+                          finishing: _destination != null,
+                          onFinished: () {
+                            if (mounted && !_hasError && _destination != null) {
+                              this.context.go(_destination!);
+                            }
+                          },
                         ),
-                      ],
-                    ),
-                    child: ClipOval(
-                      child: Image.asset(
-                        'assets/images/sm.jpeg',
-                        width: 130,
-                        height: 130,
-                        fit: BoxFit.cover,
                       ),
-                    ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 12, 24, 32),
+                        child: _hasError
+                            ? _buildErrorState()
+                            : _buildLoadingState(),
+                      ),
+                    ],
                   ),
                 ),
               ),
-
-              SizedBox(height: 28),
-
-              // ── Company Name ─────────────────────────────────
-              FadeTransition(
-                opacity: _fadeAnimation,
-                child: Column(
-                  children: [
-                    Text(
-                      'Stanley Marthin System',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.gold,
-                        letterSpacing: 1.5,
-                      ),
-                    ),
-                    SizedBox(height: 8),
-                    Text(
-                      'Classic Car Restoration',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: AppColors.textMuted,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              Spacer(flex: 2),
-
-              // ── Status / Loading ─────────────────────────────
-              FadeTransition(
-                opacity: _fadeAnimation,
-                child: _hasError ? _buildErrorState() : _buildLoadingState(),
-              ),
-
-              Spacer(flex: 1),
-
-              // ── Footer ───────────────────────────────────────
-              FadeTransition(
-                opacity: _fadeAnimation,
-                child: Padding(
-                  padding: EdgeInsets.only(bottom: 32),
-                  child: Text(
-                    'v1.0.1',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textDisabled,
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -325,18 +270,21 @@ class _SplashPageState extends State<SplashPage>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox(
-          width: 28,
-          height: 28,
-          child: CircularProgressIndicator(
-            strokeWidth: 2.5,
-            valueColor: AlwaysStoppedAnimation<Color>(AppColors.gold),
+        if (!MediaQuery.disableAnimationsOf(context))
+          SizedBox(
+            width: 28,
+            height: 28,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              valueColor: AlwaysStoppedAnimation<Color>(Color(0xfffaa95d)),
+            ),
           ),
-        ),
         SizedBox(height: 14),
         Text(
           _statusMessage,
-          style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+          textAlign: TextAlign.center,
+          semanticsLabel: _statusMessage,
+          style: TextStyle(fontSize: 13, color: Color(0xffb4b3b8)),
         ),
       ],
     );
@@ -344,7 +292,7 @@ class _SplashPageState extends State<SplashPage>
 
   Widget _buildErrorState() {
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 40),
+      padding: EdgeInsets.symmetric(horizontal: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -353,7 +301,7 @@ class _SplashPageState extends State<SplashPage>
                 ? Icons.system_update_rounded
                 : Icons.error_outline_rounded,
             size: 36,
-            color: AppColors.gold,
+            color: Color(0xfffaa95d),
           ),
           SizedBox(height: 12),
           Text(
@@ -361,14 +309,14 @@ class _SplashPageState extends State<SplashPage>
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w600,
-              color: AppColors.textPrimary,
+              color: Color(0xffecebe8),
             ),
           ),
           SizedBox(height: 8),
           Text(
             _statusMessage,
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: AppColors.textMuted),
+            style: TextStyle(fontSize: 13, color: Color(0xffb4b3b8)),
           ),
           SizedBox(height: 20),
           if (_downloadUrl != null)
@@ -377,12 +325,10 @@ class _SplashPageState extends State<SplashPage>
               icon: Icon(Icons.download_rounded, size: 18),
               label: Text('Update Sekarang'),
               style: FilledButton.styleFrom(
-                backgroundColor: AppColors.gold,
-                foregroundColor: AppColors.background,
-                padding: EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 12,
-                ),
+                backgroundColor: Color(0xfffaa95d),
+                foregroundColor: introBackground,
+                minimumSize: Size(44, 48),
+                padding: EdgeInsets.symmetric(horizontal: 24, vertical: 12),
               ),
             )
           else
@@ -390,13 +336,17 @@ class _SplashPageState extends State<SplashPage>
               onPressed: () {
                 setState(() {
                   _hasError = false;
-                  _statusMessage = 'Memuat...';
+                  _errorTitle = null;
+                  _downloadUrl = null;
+                  _destination = null;
+                  _statusMessage = 'Menyiapkan aplikasi...';
                 });
                 _startDeviceInit();
               },
               style: OutlinedButton.styleFrom(
-                side: BorderSide(color: AppColors.gold),
-                foregroundColor: AppColors.gold,
+                side: BorderSide(color: Color(0xfffaa95d)),
+                foregroundColor: Color(0xfffaa95d),
+                minimumSize: Size(44, 48),
               ),
               child: Text('Coba Lagi'),
             ),

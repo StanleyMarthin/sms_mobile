@@ -293,6 +293,13 @@ class TaskFinalValidation extends Equatable {
 /// Used by all roles (OP, KD, ADV, PM) — the same structure
 /// regardless of role; only the data scope differs.
 class ViewTaskEntity extends Equatable {
+  final String? executionState;
+  final String actualStartTime;
+  final String actualFinishTime;
+  final int? actualMinutes;
+  final bool isV2Plan;
+  final double? submittedProgressPercent;
+
   /// Unique identifier for the plan_daily record.
   final String planDailyId;
 
@@ -322,6 +329,12 @@ class ViewTaskEntity extends Equatable {
   final List<String> photosAfter;
 
   const ViewTaskEntity({
+    this.executionState,
+    this.actualStartTime = '--:--',
+    this.actualFinishTime = '--:--',
+    this.actualMinutes,
+    this.isV2Plan = false,
+    this.submittedProgressPercent,
     required this.planDailyId,
     required this.division,
     required this.unit,
@@ -409,6 +422,7 @@ class ViewTaskEntity extends Equatable {
           : task.totalActualHours;
       return task.totalActualHours.clamp(0.0, cap);
     }
+    if (actualMinutes != null) return actualMinutes! / 60.0;
     if (checkpointHistory.isNotEmpty) {
       final progress = checkpointHistory.last.progress.clamp(0, 100) / 100.0;
       return targetHoursTotal > 0 ? (targetHoursTotal * progress) : 0.0;
@@ -417,6 +431,9 @@ class ViewTaskEntity extends Equatable {
   }
 
   int get progressPercent {
+    if (submittedProgressPercent != null) {
+      return submittedProgressPercent!.round().clamp(0, 100);
+    }
     if (isDone || hasFinalValidation) return 100;
     if (targetHoursTotal > 0) {
       return ((hoursUsed / targetHoursTotal) * 100).round().clamp(0, 100);
@@ -429,6 +446,12 @@ class ViewTaskEntity extends Equatable {
 
   @override
   List<Object?> get props => [
+    executionState,
+    actualStartTime,
+    actualFinishTime,
+    actualMinutes,
+    submittedProgressPercent,
+    isV2Plan,
     planDailyId,
     division,
     unit,

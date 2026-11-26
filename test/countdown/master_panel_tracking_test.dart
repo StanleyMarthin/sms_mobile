@@ -11,7 +11,6 @@ import 'package:dio/dio.dart';
 import 'package:sm_system/core/network/api_client.dart';
 import 'package:sm_system/features/countdown/data/datasources/countdown_datasource.dart';
 import 'package:sm_system/features/countdown/data/repositories/countdown_repository_impl.dart';
-import 'package:sm_system/features/countdown/presentation/pages/grouped_monitoring_pages.dart';
 import 'package:sm_system/features/countdown/presentation/pages/master_panel_tracking_view.dart';
 import 'package:sm_system/core/session/session_manager.dart';
 import 'package:sm_system/features/wov/data/datasources/remote_wov_datasource.dart';
@@ -100,6 +99,8 @@ class _FakeCountdownDataSource implements CountdownDataSource {
               },
               {
                 'masterPanelId': 11,
+                'parentId': 10,
+                'parentName': 'Bracket Fog Lamp',
                 'componentName': 'BODY',
                 'panelName': 'CUSTOM FOG LAMP AREA',
                 'namePart': 'Harness Fog Lamp',
@@ -151,6 +152,10 @@ class _FakeCountdownDataSource implements CountdownDataSource {
         'priority': 'NORMAL',
         'target_date': '2026-09-20',
         'qty': 1,
+        'division_id': 12,
+        'division_name': 'Interior',
+        'can_open': true,
+        'blocked_reason': null,
       },
     ],
     'jobdescs': [
@@ -158,6 +163,10 @@ class _FakeCountdownDataSource implements CountdownDataSource {
         'countdown_id': 'cd-1',
         'job_name': 'Restorasi Karpet',
         'status': 'PLAN',
+        'division_id': 12,
+        'division_name': 'Interior',
+        'can_open': false,
+        'blocked_reason': 'Divisi lain',
       },
     ],
     'wos': [
@@ -176,6 +185,10 @@ class _FakeCountdownDataSource implements CountdownDataSource {
         'acc_tracking': 'PENDING_ADV',
         'vendor_name': 'Vendor A',
         'item_name': 'Karpets',
+        'division_id': 3,
+        'division_name': 'Body',
+        'can_open': false,
+        'blocked_reason': 'Divisi lain',
       },
     ],
   };
@@ -309,6 +322,11 @@ void main() {
       final tracking = await repository.getMasterPanelTracking('220S');
 
       expect(tracking.summary.total, 2);
+      expect(tracking.components.single.panels.single.parts.last.parentId, 10);
+      expect(
+        tracking.components.single.panels.single.parts.last.parentName,
+        'Bracket Fog Lamp',
+      );
       expect(tracking.components.single.componentName, 'BODY');
       expect(tracking.components.single.panels.single.panelId, isNull);
       expect(
@@ -351,10 +369,20 @@ void main() {
     expect(detail.id, 11);
     expect(detail.images.single.fileUrl, 'https://cdn.example.com/master.jpg');
     expect(detail.countdownActivities.single.id, 'cd-1');
+    expect(detail.countdownActivities.single.divisionId, 12);
+    expect(detail.countdownActivities.single.divisionName, 'Interior');
+    expect(detail.countdownActivities.single.canOpen, isFalse);
+    expect(detail.countdownActivities.single.blockedReason, 'Divisi lain');
     expect(detail.prActivities.single.reqId, 'pr-1');
+    expect(detail.prActivities.single.divisionId, 12);
+    expect(detail.prActivities.single.divisionName, 'Interior');
+    expect(detail.prActivities.single.canOpen, isTrue);
     expect(detail.prActivities.single.prNumber, 'PR/INT/001/09/2026');
     expect(detail.woActivities.single.reqId, 'wo-1');
     expect(detail.wovActivities.single.reqId, 'wov-1');
+    expect(detail.wovActivities.single.divisionId, 3);
+    expect(detail.wovActivities.single.canOpen, isFalse);
+    expect(detail.wovActivities.single.blockedReason, 'Divisi lain');
   });
 
   test('create countdown keeps selected master panel id fixed', () async {
@@ -454,9 +482,4 @@ void main() {
       expect(payload.containsKey('prId'), false);
     },
   );
-
-  test('unit mode labels use panel and countdown wording', () {
-    expect(countdownPanelModeLabel, 'Panel');
-    expect(countdownOperationalModeLabel, 'Countdown');
-  });
 }

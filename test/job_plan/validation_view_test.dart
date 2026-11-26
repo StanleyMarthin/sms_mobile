@@ -12,11 +12,20 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sm_system/core/di/injection.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sm_system/core/network/api_client.dart';
 import 'package:sm_system/core/session/session_manager.dart';
 import 'package:sm_system/features/job_plan/data/datasources/remote_job_plan_datasource.dart';
 import 'package:sm_system/features/job_plan/domain/entities/job_plan.dart';
 import 'package:sm_system/features/job_plan/presentation/pages/job_plan_validation_page.dart';
+
+class _CheckpointSession extends SessionManager {
+  @override
+  bool get mobileEnabled => true;
+  @override
+  bool hasPerm(String code) => code == Perms.taskCheckpoint;
+}
 
 class _MemoryStorage {
   final Map<String, String> values = {};
@@ -60,6 +69,10 @@ class _CaptureAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  setUp(() => sl.registerSingleton<SessionManager>(_CheckpointSession()));
+  tearDown(sl.reset);
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   test('validatePlan posts final validation command', () async {
     final adapter = _CaptureAdapter();
     final session = SessionManager(storage: _MemoryStorage());
@@ -111,37 +124,40 @@ void main() {
   ) async {
     await tester.pumpWidget(
       MaterialApp(
-        home: JobPlanValidationPage(
-          initialPlans: [
-            JobPlan(
-              planId: 'plan-1',
-              coreId: 'core-1',
-              carId: 'unit-1',
-              sourceType: 'COUNTDOWN',
-              sourceRefId: 'core-1',
-              unitName: 'MB220S',
-              panelName: 'Dashboard Wood',
-              assignedDivision: 'Interior',
-              assignedUserId: 'emp-1',
-              assignedTo: 'Budi',
-              description: 'Restore Dashboard',
-              targetHours: 10,
-              workDate: '2026-09-15',
-              startTime: '08:00',
-              finishTime: '12:00',
-              isOvertime: false,
-              deadline: '2026-09-15',
-              status: 'APPROVED',
-              note: '',
-              approvalState: 'APPROVED',
-              executionState: 'FINISHED_PENDING_VALIDATION',
-              ledgerState: 'MATERIALIZED',
-              version: 13,
-              accumulatedMinutes: 600,
-              verifiedMinutes: 600,
-              unverifiedMinutes: 0,
-            ),
-          ],
+        home: Scaffold(
+          body: JobPlanValidationPage(
+            initialPlans: [
+              JobPlan(
+                availableActions: ['monitor', 'validate'],
+                planId: 'plan-1',
+                coreId: 'core-1',
+                carId: 'unit-1',
+                sourceType: 'COUNTDOWN',
+                sourceRefId: 'core-1',
+                unitName: 'MB220S',
+                panelName: 'Dashboard Wood',
+                assignedDivision: 'Interior',
+                assignedUserId: 'emp-1',
+                assignedTo: 'Budi',
+                description: 'Restore Dashboard',
+                targetHours: 10,
+                workDate: '2026-09-15',
+                startTime: '08:00',
+                finishTime: '12:00',
+                isOvertime: false,
+                deadline: '2026-09-15',
+                status: 'APPROVED',
+                note: '',
+                approvalState: 'APPROVED',
+                executionState: 'FINISHED_PENDING_VALIDATION',
+                ledgerState: 'MATERIALIZED',
+                version: 13,
+                accumulatedMinutes: 600,
+                verifiedMinutes: 600,
+                unverifiedMinutes: 0,
+              ),
+            ],
+          ),
         ),
       ),
     );

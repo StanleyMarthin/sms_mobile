@@ -11,6 +11,8 @@ import '../../../../core/constants/app_colors.dart';
 import '../../../../core/services/alarm_timer_service.dart';
 import '../../domain/entities/task_entity.dart';
 import './task_execution_detail_sheet.dart';
+import '../utils/task_action_access.dart';
+import '../../../job_plan/presentation/widgets/replan_job_button.dart';
 
 double _taskDisplayTargetHours(TaskEntity task) {
   if (task.dailyTargetHours > 0) return task.dailyTargetHours;
@@ -120,6 +122,7 @@ String _readableText(String? value, {String fallback = '-'}) {
 String _displayActualStart(TaskEntity task) {
   final actual = _formatTaskClock(task.startedAt);
   if (actual != '--:--') return actual;
+  if (task.isV2) return '--:--';
   if (task.hasMonitoringRecord ||
       task.isCompleted ||
       task.progressPercent >= 100) {
@@ -131,6 +134,7 @@ String _displayActualStart(TaskEntity task) {
 String _displayActualFinish(TaskEntity task) {
   final actual = _formatTaskClock(task.completedAt);
   if (actual != '--:--') return actual;
+  if (task.isV2) return '--:--';
   if (task.hasMonitoringRecord ||
       task.isCompleted ||
       task.progressPercent >= 100) {
@@ -140,6 +144,7 @@ String _displayActualFinish(TaskEntity task) {
 }
 
 double _taskCurrentSessionHours(TaskEntity task) {
+  if (task.isV2) return task.executionWorkedHours;
   final startedAt = task.startedAt;
   if (startedAt == null || startedAt.isEmpty) return 0.0;
 
@@ -158,7 +163,9 @@ class TaskCard extends StatelessWidget {
   final bool hasDraft;
   final bool isHighlighted;
   final VoidCallback? onStartPressed;
+  final Widget? replacementAction;
   final VoidCallback? onFinishPressed;
+  final VoidCallback? onHoldPressed;
   final VoidCallback? onTap;
   final VoidCallback? onViewDetail;
   final EdgeInsetsGeometry margin;
@@ -170,7 +177,9 @@ class TaskCard extends StatelessWidget {
     this.hasDraft = false,
     this.isHighlighted = false,
     this.onStartPressed,
+    this.replacementAction,
     this.onFinishPressed,
+    this.onHoldPressed,
     this.onTap,
     this.onViewDetail,
     this.margin = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -333,7 +342,10 @@ class TaskCard extends StatelessWidget {
     Color dotColor;
     String label;
 
-    if (task.isCompleted) {
+    if (task.isCancelled) {
+      dotColor = AppColors.textMuted;
+      label = 'Dibatalkan';
+    } else if (task.isCompleted) {
       dotColor = AppColors.statusDone;
       label = task.isV2 ? task.mobileExecutionLabel : 'Selesai';
     } else if (task.isInProgress || hasDraft) {
@@ -374,6 +386,15 @@ class TaskCard extends StatelessWidget {
         _infoLine('Jobdesc', task.jobDescription, isStrong: true),
         SizedBox(height: 5),
         _infoLine('Instruksi', task.instruction, maxLines: 2),
+        if (DateTime.tryParse(task.executionDeadline ?? '')
+            case final deadline?) ...[
+          const SizedBox(height: 5),
+          _infoLine(
+            'Batas sesi',
+            '${deadline.toLocal().toIso8601String().split('T').first} ${_formatTaskClock(task.executionDeadline)}',
+            maxLines: 2,
+          ),
+        ],
       ],
     );
   }
@@ -558,15 +579,23 @@ class TaskCard extends StatelessWidget {
 
   Widget _buildProgressBar() {
     final target = _taskOverallTargetHours(task);
-    final runningTime = _taskRecordedWorkedHours(task);
-    final progress = target > 0 ? (runningTime / target).clamp(0.0, 1.0) : 0.0;
+    final runningTime = task.isV2
+        ? task.executionWorkedHours
+        : _taskRecordedWorkedHours(task);
+    final progress = task.isV2
+        ? task.progressPercent / 100
+        : target > 0
+        ? (runningTime / target).clamp(0.0, 1.0)
+        : 0.0;
     final progressPercent = progress * 100;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 12,
+          runSpacing: 4,
           children: [
             Text(
               '${_formatDuration(runningTime)} / ${_formatDuration(target)}',
@@ -601,6 +630,33 @@ class TaskCard extends StatelessWidget {
   }
 
   Widget _buildActionButton() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildExecutionActionButton(),
+        ReplanJobButton(
+          planId: task.plandailyId,
+          progress: task.progressPercent,
+          status: task.status,
+          isRunning: task.isInProgress,
+          executionState: task.executionState,
+          approvalState: task.approvalState,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildExecutionActionButton() {
+    if (task.isCancelled) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Text(
+          'Dibatalkan',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: AppColors.textMuted),
+        ),
+      );
+    }
     if (task.isCompleted) {
       return Container(
         width: double.infinity,
@@ -623,6 +679,17 @@ class TaskCard extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      );
+    }
+
+    if (!task.isV2) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Text(
+          'Riwayat pekerjaan',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: AppColors.textMuted),
         ),
       );
     }
@@ -679,11 +746,13 @@ class TaskCard extends StatelessWidget {
       );
     }
 
-    if (hasDraft || task.isInProgress) {
-      return SizedBox(
+    if (!task.canResume && (hasDraft || task.isInProgress)) {
+      final finishButton = SizedBox(
         width: double.infinity,
         child: FilledButton.icon(
-          onPressed: isActionLoading ? null : onFinishPressed,
+          onPressed: isActionLoading || !canPerformTaskAction('finish')
+              ? null
+              : onFinishPressed,
           icon: isActionLoading
               ? SizedBox(
                   width: 16,
@@ -697,7 +766,9 @@ class TaskCard extends StatelessWidget {
           label: Text(isActionLoading ? 'Menyimpan...' : 'Selesaikan'),
           style: FilledButton.styleFrom(
             backgroundColor: AppColors.orange,
-            foregroundColor: AppColors.background,
+            foregroundColor: AppColors.isLight
+                ? AppColors.textPrimary
+                : AppColors.background,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(8),
             ),
@@ -705,10 +776,33 @@ class TaskCard extends StatelessWidget {
           ),
         ),
       );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OutlinedButton.icon(
+            key: const Key('task-hold'),
+            onPressed: isActionLoading || !canPerformTaskAction('hold')
+                ? null
+                : onHoldPressed,
+            icon: const Icon(Icons.pause),
+            label: const Text('Jeda'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              foregroundColor: AppColors.textPrimary,
+              side: BorderSide(color: AppColors.textSecondary),
+            ),
+          ),
+          const SizedBox(height: 8),
+          _withReplacementAction(finishButton),
+        ],
+      );
     }
 
-    final canAct = (task.canStart || task.canResume) && !isActionLoading;
-    return SizedBox(
+    final canAct =
+        (task.canStart || task.canResume) &&
+        !isActionLoading &&
+        canPerformTaskAction(task.canResume ? 'resume' : 'start');
+    final startButton = SizedBox(
       width: double.infinity,
       child: FilledButton.icon(
         onPressed: canAct ? onStartPressed : null,
@@ -725,14 +819,16 @@ class TaskCard extends StatelessWidget {
         label: Text(
           isActionLoading
               ? 'Memulai...'
-              : task.canResume
-              ? 'Resume'
+              : task.canResume && task.hasStarted
+              ? 'Lanjut'
               : 'Mulai Kerjakan',
         ),
         style: FilledButton.styleFrom(
           backgroundColor: canAct ? AppColors.gold : AppColors.border,
           foregroundColor: canAct
-              ? AppColors.background
+              ? AppColors.isLight
+                    ? AppColors.textPrimary
+                    : AppColors.background
               : AppColors.textDisabled,
           disabledBackgroundColor: AppColors.border,
           disabledForegroundColor: AppColors.textDisabled,
@@ -741,7 +837,37 @@ class TaskCard extends StatelessWidget {
         ),
       ),
     );
+    if (task.canResume && task.hasStarted) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _withReplacementAction(startButton),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            onPressed: isActionLoading || !canPerformTaskAction('finish')
+                ? null
+                : onFinishPressed,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              foregroundColor: AppColors.textPrimary,
+            ),
+            child: const Text('Selesaikan'),
+          ),
+        ],
+      );
+    }
+    return _withReplacementAction(startButton);
   }
+
+  Widget _withReplacementAction(Widget action) => replacementAction == null
+      ? action
+      : Row(
+          children: [
+            Expanded(child: action),
+            const SizedBox(width: 8),
+            replacementAction!,
+          ],
+        );
 }
 
 class _RealtimeProgressBar extends StatefulWidget {
@@ -808,9 +934,9 @@ class _RealtimeProgressBarState extends State<_RealtimeProgressBar> {
               ? widget.task.targetHoursRevised
               : 1.0);
 
-    final targetTime = startedAt.add(
-      Duration(seconds: (targetHours * 3600).round()),
-    );
+    final targetTime =
+        DateTime.tryParse(widget.task.executionDeadline ?? '') ??
+        startedAt.add(Duration(seconds: (targetHours * 3600).round()));
     final remaining = targetTime.difference(DateTime.now());
     final remainingSeconds = remaining.inSeconds;
 
@@ -871,20 +997,25 @@ class _RealtimeProgressBarState extends State<_RealtimeProgressBar> {
 
     final totalTarget = _taskOverallTargetHours(widget.task);
 
-    final runningTime =
-        (_taskRecordedWorkedHours(widget.task) + currentSessionHours).clamp(
-          0.0,
-          totalTarget > 0 ? totalTarget : 9999.0,
-        );
-    final progress = totalTarget > 0
+    final runningTime = widget.task.isV2
+        ? widget.task.executionWorkedHours
+        : (_taskRecordedWorkedHours(widget.task) + currentSessionHours).clamp(
+            0.0,
+            totalTarget > 0 ? totalTarget : 9999.0,
+          );
+    final progress = widget.task.isV2
+        ? widget.task.progressPercent / 100
+        : totalTarget > 0
         ? (runningTime / totalTarget).clamp(0.0, 1.0)
         : 0.0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 12,
+          runSpacing: 4,
           children: [
             Text(
               '${_formatDuration(runningTime)} / ${_formatDuration(totalTarget)}',

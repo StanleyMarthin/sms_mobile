@@ -158,11 +158,11 @@ class QcRepositoryImpl implements QcRepository {
     );
     return QcV2SubmitResult(
       qcId: row['qcId']?.toString() ?? '',
-      result: row['result']?.toString() ?? action,
+      result: (row['result']?.toString() ?? action).trim().toUpperCase(),
       reused: row['reused'] as bool? ?? false,
       version: (row['version'] as num?)?.toInt() ?? expectedVersion,
       remainingHours: (row['remainingHours'] as num?)?.toDouble(),
-      nextAction: row['nextAction']?.toString(),
+      nextAction: row['nextAction']?.toString().trim().toUpperCase(),
     );
   }
 
@@ -181,11 +181,13 @@ class QcRepositoryImpl implements QcRepository {
       panelId: item['panelId']?.toString() ?? '',
       panelName: item['panelName']?.toString() ?? '-',
       countdownName: item['countdownName']?.toString() ?? '-',
-      countdownStatus: item['countdownStatus']?.toString() ?? '',
+      countdownStatus: (item['countdownStatus']?.toString() ?? '')
+          .trim()
+          .toUpperCase(),
       remainingHours: (item['remainingHours'] as num?)?.toDouble() ?? 0,
-      qcState: item['qcState']?.toString() ?? 'PENDING',
-      latestQcResult: item['latestQcResult']?.toString(),
-      latestQcLevel: item['latestQcLevel']?.toString(),
+      qcState: (item['qcState']?.toString() ?? 'PENDING').trim().toUpperCase(),
+      latestQcResult: item['latestQcResult']?.toString().trim().toUpperCase(),
+      latestQcLevel: item['latestQcLevel']?.toString().trim().toUpperCase(),
       validatedPlanCount: (item['validatedPlanCount'] as num?)?.toInt() ?? 0,
       validatedPlanIds: (item['validatedPlanIds'] as List<dynamic>? ?? [])
           .map((value) => value.toString())
@@ -206,9 +208,11 @@ class QcRepositoryImpl implements QcRepository {
       picName: item['picName'] as String?,
       totalActualHours: (item['totalActualHours'] as num?)?.toDouble() ?? 0,
       targetHoursRevised: (item['targetHoursRevised'] as num?)?.toDouble() ?? 0,
-      countdownStatus: item['countdownStatus'] as String? ?? '',
-      qcLevel: item['qcLevel'] as String?,
-      qcLastStatus: item['qcLastStatus'] as String?,
+      countdownStatus: (item['countdownStatus'] as String? ?? '')
+          .trim()
+          .toUpperCase(),
+      qcLevel: (item['qcLevel'] as String?)?.trim().toUpperCase(),
+      qcLastStatus: (item['qcLastStatus'] as String?)?.trim().toUpperCase(),
       qcNotes: item['qcNotes'] as String?,
       inspectionDurationMinutes: item['inspectionDurationMinutes'] as int?,
       remainingHours: (item['remainingHours'] as num?)?.toDouble(),

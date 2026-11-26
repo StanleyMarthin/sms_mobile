@@ -16,6 +16,7 @@ import '../../../../core/utils/time_parser.dart';
 import '../../../../core/widgets/in_app_camera_page.dart';
 import '../../domain/entities/task_draft.dart';
 import '../../domain/entities/task_entity.dart';
+import '../utils/task_action_access.dart';
 
 class TaskStartSheet extends StatefulWidget {
   final TaskEntity task;
@@ -29,6 +30,9 @@ class TaskStartSheet extends StatefulWidget {
     required TaskEntity task,
     required void Function(TaskDraft draft) onStart,
   }) {
+    if (!canPerformTaskAction(task.canResume ? 'resume' : 'start')) {
+      return Future.value();
+    }
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -46,6 +50,8 @@ class _TaskStartSheetState extends State<TaskStartSheet> {
   late final TextEditingController _startTimeCtrl;
   bool _syncingStartTime = false;
   String? _photoBeforePath;
+
+  bool get _isResuming => widget.task.canResume && widget.task.hasStarted;
 
   String? _safeCurrentRoute() {
     try {
@@ -85,7 +91,14 @@ class _TaskStartSheetState extends State<TaskStartSheet> {
           ),
           child: ListView(
             controller: scrollController,
-            padding: EdgeInsets.fromLTRB(20, 8, 20, 32),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              8,
+              20,
+              32 +
+                  MediaQuery.viewInsetsOf(context).bottom +
+                  MediaQuery.paddingOf(context).bottom,
+            ),
             children: [
               // Drag handle
               Center(
@@ -111,7 +124,7 @@ class _TaskStartSheetState extends State<TaskStartSheet> {
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Mulai Pekerjaan',
+                      _isResuming ? 'Lanjut Pekerjaan' : 'Mulai Pekerjaan',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w700,
@@ -127,7 +140,10 @@ class _TaskStartSheetState extends State<TaskStartSheet> {
                       size: 22,
                     ),
                     padding: EdgeInsets.zero,
-                    constraints: BoxConstraints(),
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 44,
+                    ),
                   ),
                 ],
               ),
@@ -143,15 +159,29 @@ class _TaskStartSheetState extends State<TaskStartSheet> {
               _startTimeTile(),
               SizedBox(height: 20),
 
-              // Photo before
-              _sectionLabel('Foto Before', Icons.camera_alt_outlined),
-              SizedBox(height: 4),
-              Text(
-                'Ambil foto kondisi sebelum mulai.',
-                style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-              ),
-              SizedBox(height: 10),
-              _photoBeforeSlot(),
+              if (_isResuming)
+                Text(
+                  'Tidak perlu mengunggah ulang dokumentasi saat melanjutkan.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                  ),
+                )
+              else ...[
+                _sectionLabel('Foto Before', Icons.camera_alt_outlined),
+                SizedBox(height: 4),
+                Text(
+                  widget.task.isTechnical
+                      ? 'Foto kondisi awal wajib untuk pekerjaan teknis.'
+                      : 'Dokumentasi opsional untuk pekerjaan nonteknis.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                SizedBox(height: 10),
+                _photoBeforeSlot(),
+              ],
               SizedBox(height: 28),
 
               // Mulai button
@@ -455,12 +485,14 @@ class _TaskStartSheetState extends State<TaskStartSheet> {
         onPressed: _doStart,
         icon: Icon(Icons.play_arrow, size: 20),
         label: Text(
-          'Mulai Pekerjaan',
+          _isResuming ? 'Lanjut Pekerjaan' : 'Mulai Pekerjaan',
           style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
         ),
         style: FilledButton.styleFrom(
           backgroundColor: AppColors.gold,
-          foregroundColor: AppColors.background,
+          foregroundColor: AppColors.isLight
+              ? AppColors.textPrimary
+              : AppColors.background,
           padding: EdgeInsets.symmetric(vertical: 14),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(10),
@@ -471,11 +503,12 @@ class _TaskStartSheetState extends State<TaskStartSheet> {
   }
 
   void _doStart() {
-    if (_photoBeforePath == null || _photoBeforePath!.isEmpty) {
+    if (!canPerformTaskAction(_isResuming ? 'resume' : 'start')) return;
+    if (widget.task.isTechnical &&
+        !_isResuming &&
+        (_photoBeforePath == null || _photoBeforePath!.isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Foto wajib diambil sebelum mulai pekerjaan.'),
-        ),
+        SnackBar(content: Text('Foto wajib diambil sebelum mulai pekerjaan.')),
       );
       return;
     }

@@ -1,3 +1,10 @@
+/*
+Tujuan: Memilih pekerjaan untuk pengajuan gudang atau melanjutkan tanpa pekerjaan.
+Caller: WarehouseRequestSheet dan WarehouseStorageSheet.
+Dependensi: ApiClient, SessionManager, API tugas.
+Main Functions: ActiveJobPicker.show.
+Side Effects: HTTP baca tugas sesuai tanggal dan sesi.
+*/
 library;
 
 import 'package:flutter/material.dart';
@@ -156,19 +163,18 @@ class _ActiveJobPickerState extends State<ActiveJobPicker> {
           // ── Date + Overtime controls ─────────────────────────
           Padding(
             padding: EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 8,
               children: [
                 // Prev day
                 _iconBtn(Icons.chevron_left_rounded, () => _shift(-1)),
-                SizedBox(width: 6),
                 // Date chip
                 GestureDetector(
                   onTap: _pickDate,
                   child: Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
+                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                     decoration: BoxDecoration(
                       color: AppColors.background,
                       borderRadius: BorderRadius.circular(8),
@@ -195,10 +201,8 @@ class _ActiveJobPickerState extends State<ActiveJobPicker> {
                     ),
                   ),
                 ),
-                SizedBox(width: 6),
                 // Next day
                 _iconBtn(Icons.chevron_right_rounded, () => _shift(1)),
-                Spacer(),
                 // Overtime toggle
                 GestureDetector(
                   onTap: () {
@@ -207,10 +211,7 @@ class _ActiveJobPickerState extends State<ActiveJobPicker> {
                   },
                   child: AnimatedContainer(
                     duration: Duration(milliseconds: 150),
-                    padding: EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
+                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                     decoration: BoxDecoration(
                       color: _overtimeOnly
                           ? AppColors.statusInProgress.withValues(alpha: 0.12)
@@ -268,10 +269,7 @@ class _ActiveJobPickerState extends State<ActiveJobPicker> {
               padding: EdgeInsets.fromLTRB(20, 8, 20, 16),
               child: Text(
                 'Gagal memuat: $_error',
-                style: TextStyle(
-                  color: AppColors.statusLocked,
-                  fontSize: 12,
-                ),
+                style: TextStyle(color: AppColors.statusLocked, fontSize: 12),
               ),
             )
           else if (_tasks.isEmpty)
@@ -289,10 +287,7 @@ class _ActiveJobPickerState extends State<ActiveJobPicker> {
                     _overtimeOnly
                         ? 'Tidak ada task lembur untuk ${_dateLabel()}.'
                         : 'Tidak ada pekerjaan untuk ${_dateLabel()}.',
-                    style: TextStyle(
-                      color: AppColors.textMuted,
-                      fontSize: 13,
-                    ),
+                    style: TextStyle(color: AppColors.textMuted, fontSize: 13),
                     textAlign: TextAlign.center,
                   ),
                   SizedBox(height: 4),
@@ -455,10 +450,7 @@ class _TaskTile extends StatelessWidget {
                 if (task.status.isNotEmpty) ...[
                   SizedBox(height: 4),
                   Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: _statusColor(task.status).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(4),
@@ -557,8 +549,7 @@ class _TaskItem {
       final t = j['task'] as Map;
       panel = _s(t['namaPanel']) ?? _s(t['panel_name']) ?? '';
       job = _s(t['jobName']) ?? _s(t['job_name']) ?? '';
-      isOvertime =
-          isOvertime || _b(t['isOvertime']) || _b(t['is_overtime']);
+      isOvertime = isOvertime || _b(t['isOvertime']) || _b(t['is_overtime']);
       // coreId mungkin ada di level task
       if (coreId.isEmpty) coreId = _s(t['coreId']) ?? _s(t['core_id']) ?? '';
     }

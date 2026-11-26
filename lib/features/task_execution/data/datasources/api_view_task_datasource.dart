@@ -1,15 +1,16 @@
 /*
-Tujuan: Data source task monitoring management untuk baca task view dan simpan checkpoint ke API.
+Tujuan: Membaca task management dan menjaga checkpoint historis tetap read-only.
 Caller: ViewTaskRepositoryImpl.
 Dependensi: ApiClient, ApiEndpoints, SessionManager, ViewTaskModel.
 Main Functions: getViewTasks, saveCheckpoint, updateCheckpointSession, validateCheckpointSession.
-Side Effects: HTTP GET/POST ke service task monitoring.
+Side Effects: HTTP GET ke service task; mutasi checkpoint lama ditolak sebelum HTTP.
 */
 import '../../../../core/network/api_client.dart';
 import '../../../../core/network/api_endpoints.dart';
 import '../../../../core/session/session_manager.dart';
 import '../../domain/entities/task_filter.dart';
 import '../models/view_task_model.dart';
+import 'remote_task_datasource.dart' show ClientException;
 import 'view_task_datasource.dart';
 
 /// Real API implementation of [ViewTaskDataSource].
@@ -83,18 +84,11 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
     required String jobStatus,
     String? note,
   }) async {
-    final payload = _buildCheckpointPayload(
-      planDailyId: planDailyId,
-      startWorkTime: startWorkTime,
-      finishWorkTime: finishWorkTime,
-      progress: progress,
-      checkpointTime: checkpointTime,
-      jobStatus: jobStatus,
-      note: note,
+    throw ClientException(
+      statusCode: 409,
+      message:
+          'Checkpoint historis hanya dapat dibaca. Input monitoring tersedia pada detail tugas aktif.',
     );
-    await apiClient.post(ApiEndpoints.taskCheckpoint, data: payload);
-
-    return _fetchTaskById(planDailyId);
   }
 
   @override
@@ -108,61 +102,11 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
     required String jobStatus,
     String? note,
   }) async {
-    final payload = _buildCheckpointPayload(
-      planDailyId: planDailyId,
-      startWorkTime: startWorkTime,
-      finishWorkTime: finishWorkTime,
-      progress: progress,
-      checkpointTime: checkpointTime,
-      jobStatus: jobStatus,
-      sessionNumber: sessionNumber,
-      note: note,
+    throw ClientException(
+      statusCode: 409,
+      message:
+          'Checkpoint historis hanya dapat dibaca. Input monitoring tersedia pada detail tugas aktif.',
     );
-
-    await apiClient.post(ApiEndpoints.taskCheckpoint, data: payload);
-
-    return _fetchTaskById(planDailyId);
-  }
-
-  Map<String, dynamic> _buildCheckpointPayload({
-    required String planDailyId,
-    required String startWorkTime,
-    required String finishWorkTime,
-    required int progress,
-    required String checkpointTime,
-    required String jobStatus,
-    int? sessionNumber,
-    String? note,
-  }) {
-    final userId = sessionManager.userId ?? sessionManager.employeeId ?? '';
-    final normalizedJobStatus = jobStatus.trim().toUpperCase();
-    final normalizedStatus = switch (normalizedJobStatus) {
-      'DONE' => 'done',
-      'PENDING' => 'pending',
-      _ => 'monitoring',
-    };
-    final trimmedNote = note?.trim() ?? '';
-
-    return <String, dynamic>{
-      'action': 'checkpoint',
-      'plandailyId': planDailyId,
-      'userId': userId,
-      'progressSeen': progress,
-      'status': normalizedStatus,
-      'jobStatus': normalizedJobStatus,
-      if (trimmedNote.isNotEmpty) 'note': trimmedNote,
-      if (normalizedStatus == 'done') 'progressFinal': progress,
-      if (sessionNumber != null) 'sessionNumber': sessionNumber,
-      if (sessionNumber != null)
-        'monitoringCheckpoints': [
-          {
-            'sessionNumber': sessionNumber,
-            'time': checkpointTime,
-            'progress': progress,
-            if (trimmedNote.isNotEmpty) 'note': trimmedNote,
-          },
-        ],
-    };
   }
 
   @override
@@ -170,8 +114,11 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
     required String planDailyId,
     required int sessionNumber,
   }) async {
-    // Backend does not expose dedicated validate-checkpoint endpoint.
-    return _fetchTaskById(planDailyId);
+    throw ClientException(
+      statusCode: 409,
+      message:
+          'Checkpoint historis hanya dapat dibaca. Input monitoring tersedia pada detail tugas aktif.',
+    );
   }
 
   @override
@@ -180,16 +127,10 @@ class ApiViewTaskDataSource implements ViewTaskDataSource {
     required bool approved,
     required String note,
   }) async {
-    return _fetchTaskById(planDailyId);
-  }
-
-  Future<ViewTaskModel> _fetchTaskById(String planDailyId) async {
-    final tasks = await getViewTasks(
-      TaskFilter(type: TaskType.daily, date: DateTime.now()),
-    );
-    return tasks.firstWhere(
-      (item) => item.planDailyId == planDailyId,
-      orElse: () => throw StateError('Task $planDailyId tidak ditemukan'),
+    throw ClientException(
+      statusCode: 409,
+      message:
+          'Checkpoint historis hanya dapat dibaca. Input monitoring tersedia pada detail tugas aktif.',
     );
   }
 }

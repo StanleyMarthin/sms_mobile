@@ -237,7 +237,7 @@ Trade-off tersebut tidak disembunyikan sebagai detail implementasi. Masing-masin
 | Navigation | go_router |
 | Dependency injection | get_it |
 | Networking | Dio, HTTP |
-| Serialization | json_annotation, json_serializable |
+| Serialization | fromJson/toJson manual |
 | Functional error handling | fpdart |
 | Local persistence | SharedPreferences |
 | Notification | Firebase Cloud Messaging, local notifications |

@@ -7,7 +7,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
-import '../../../../core/auth/rbac.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/di/injection.dart';
 import '../../../../core/errors/error_message.dart';
@@ -19,6 +18,33 @@ import '../../domain/entities/warehouse_item_suggestion.dart';
 import '../../domain/repositories/warehouse_repository.dart';
 import '../utils/warehouse_history_filter.dart';
 import '../widgets/warehouse_request_sheet.dart';
+
+bool canRequestWarehouse(SessionManager session) =>
+    session.mobileEnabled && session.hasPerm(Perms.warehouseRequest);
+
+bool canApproveWarehouseLog(SessionManager session, WarehouseLog log) =>
+    session.mobileEnabled &&
+    session.hasPerm(Perms.warehouseApprove) &&
+    log.canApprove &&
+    log.isAnyPending;
+
+bool canProcessWarehouseAction(
+  SessionManager session,
+  WarehouseLog log,
+  String action,
+) {
+  if (!session.mobileEnabled || !log.availableActions.contains(action)) {
+    return false;
+  }
+  final permissions = switch (action) {
+    'ready' || 'locate' || 'store' || 'match_name' => [Perms.warehouseReady],
+    'release' || 'install' => [Perms.warehouseIssue, Perms.warehouseRequest],
+    'return' => [Perms.warehouseReturn, Perms.warehouseRequest],
+    'remind_return' => [Perms.warehouseReturn],
+    _ => <String>[],
+  };
+  return session.hasAnyPerm(permissions);
+}
 
 class WarehouseRequestPage extends StatefulWidget {
   const WarehouseRequestPage({super.key});
@@ -47,20 +73,6 @@ String _warehouseCategoryLabel(String t) =>
     }[t] ??
     t;
 
-String _normalizeWarehouseCategory(String category) {
-  final raw = category.trim().toUpperCase().replaceAll('-', '_');
-  switch (raw) {
-    case 'SPAREPART':
-    case 'SPARE_PART':
-      return 'SPARE_PART';
-    case 'MATERIAL':
-    case 'BAHAN':
-      return 'BAHAN';
-    default:
-      return raw;
-  }
-}
-
 enum _WarehousePageMode { requester, console }
 
 class _DivisionFilterOption {
@@ -87,13 +99,6 @@ class _UsageGroup {
   DateTime get lastActivity =>
       items.first.actualReleaseDate ?? items.first.requestDate;
 }
-
-Set<String> _warehouseManagerRoles = {
-  'KEPALA_GUDANG',
-  'ADMIN_GUDANG',
-  'GUDANG',
-  'ADMIN',
-};
 
 String _normalizeWarehouseRole(String role, [String? jabatan]) {
   final raw = '$role ${jabatan ?? ''}'
@@ -127,27 +132,6 @@ String _normalizeWarehouseRole(String role, [String? jabatan]) {
 String _divisionKey(WarehouseLog log) {
   final division = log.division.trim().isEmpty ? 'Tanpa Divisi' : log.division;
   return '${log.divisionId ?? 0}|${division.toUpperCase()}';
-}
-
-Set<String>? _warehouseScopeForRole(String role) {
-  switch (role.toUpperCase()) {
-    case 'GUDANG_TOOLS':
-      return {'TOOLS'};
-    case 'GUDANG_SPAREPART':
-      return {'SPARE_PART'};
-    case 'GUDANG_BAHAN':
-      return {'BAHAN', 'CONSUMABLE'};
-    default:
-      return null;
-  }
-}
-
-bool _canProcessWarehouseCategory(String role, String category) {
-  final normalizedRole = role.toUpperCase();
-  if (_warehouseManagerRoles.contains(normalizedRole)) return true;
-  final scope = _warehouseScopeForRole(normalizedRole);
-  if (scope == null) return false;
-  return scope.contains(_normalizeWarehouseCategory(category));
 }
 
 String _warehouseScopeLabel(String role) {
@@ -216,18 +200,17 @@ class _WarehouseRequestPageState extends State<WarehouseRequestPage>
       ? 'ADMIN'
       : _normalizeWarehouseRole(_session.role ?? '', _session.jabatan);
   bool get _hasWarehouseLogsAccess =>
-      _session.hasPerm(Perms.warehouseLogs) ||
-      hasPermission(_role, Permission.warehouseLogsView);
+      _session.mobileEnabled && _session.hasPerm(Perms.warehouseLogs);
   bool get _canApprove =>
-      _session.hasPerm(Perms.warehouseApprove) ||
-      hasPermission(_role, Permission.warehouseApprove);
-  bool get _canRequest => true;
-  bool get _isWarehouseStaffByPermissionsOnly =>
-      _hasWarehouseLogsAccess && !_canRequest && !_canApprove;
+      _session.mobileEnabled && _session.hasPerm(Perms.warehouseApprove);
+  bool get _canRequest => canRequestWarehouse(_session);
   bool get _canProcessWarehouse =>
-      _warehouseManagerRoles.contains(_role) ||
-      _warehouseScopeForRole(_role) != null ||
-      _isWarehouseStaffByPermissionsOnly;
+      _session.mobileEnabled &&
+      _session.hasAnyPerm([
+        Perms.warehouseReady,
+        Perms.warehouseIssue,
+        Perms.warehouseReturn,
+      ]);
   _WarehousePageMode get _mode =>
       (_canApprove ||
           _canProcessWarehouse ||
@@ -235,24 +218,19 @@ class _WarehouseRequestPageState extends State<WarehouseRequestPage>
       ? _WarehousePageMode.console
       : _WarehousePageMode.requester;
 
-  bool _canProcessLogForCurrentUser(WarehouseLog log) {
-    return _canProcessWarehouseCategory(_role, log.itemCategory) ||
-        _isWarehouseStaffByPermissionsOnly;
-  }
+  bool _canProcessLogForCurrentUser(WarehouseLog log) => [
+    'ready',
+    'locate',
+    'store',
+    'release',
+    'install',
+    'return',
+    'remind_return',
+    'match_name',
+  ].any((action) => canProcessWarehouseAction(_session, log, action));
 
-  bool _canApproveLog(WarehouseLog log) {
-    if (!_canApprove) return false;
-    if (_role == 'ADMIN' || _role == 'MIS') return log.isAnyPending;
-    if (_role == 'KD' || _role == 'KETUA_DIVISI') return log.isPendingKd;
-    if (_role == 'KEPALA_GUDANG' ||
-        _role == 'ADMIN_GUDANG' ||
-        _role == 'GUDANG') {
-      return log.isPendingWh;
-    }
-    if (_role == 'PPIC' || _role == 'PPC') return log.isPendingPpic;
-    return false;
-  }
-
+  bool _canApproveLog(WarehouseLog log) =>
+      canApproveWarehouseLog(_session, log);
   bool _canBulkApproveLog(WarehouseLog log) =>
       _canApproveLog(log) && !log.isPenyimpanan;
 
@@ -559,59 +537,78 @@ class _WarehouseRequestPageState extends State<WarehouseRequestPage>
   Future<void> _showRequestMenu() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.surfaceCard,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: EdgeInsets.all(20),
-              child: Text(
-                'Pilih Aksi Gudang',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.textPrimary,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: EdgeInsets.all(20),
+                child: Text(
+                  'Pilih Aksi Gudang',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.textPrimary,
+                  ),
                 ),
               ),
-            ),
-            ListTile(
-              leading: Icon(Icons.swap_horiz_rounded, color: AppColors.gold),
-              title: const Text('Peminjaman'),
-              subtitle: const Text('Pinjam barang dari gudang'),
-              onTap: () => Navigator.pop(ctx, 'PEMINJAMAN'),
-            ),
-            ListTile(
-              leading: Icon(Icons.exit_to_app_rounded, color: AppColors.gold),
-              title: const Text('Ambil'),
-              subtitle: const Text('Ambil barang untuk dipakai langsung'),
-              onTap: () => Navigator.pop(ctx, 'PENGAMBILAN'),
-            ),
-            ListTile(
-              leading: Icon(
-                Icons.assignment_return_outlined,
-                color: AppColors.gold,
+              ListTile(
+                leading: Icon(Icons.science_outlined, color: AppColors.gold),
+                title: const Text('Permintaan Bahan'),
+                subtitle: const Text('Ajukan bahan untuk pekerjaan atau unit'),
+                onTap: () => Navigator.pop(ctx, 'BAHAN'),
               ),
-              title: const Text('Pengembalian'),
-              subtitle: const Text('Kembalikan barang yang dipinjam'),
-              onTap: () => Navigator.pop(ctx, 'RETURN'),
-            ),
-            ListTile(
-              leading: Icon(Icons.inventory_2_outlined, color: AppColors.gold),
-              title: const Text('Penyimpanan'),
-              subtitle: const Text('Simpan barang yang dilepas dari unit'),
-              onTap: () => Navigator.pop(ctx, 'STORE'),
-            ),
-            const SizedBox(height: 12),
-          ],
+              ListTile(
+                leading: Icon(Icons.swap_horiz_rounded, color: AppColors.gold),
+                title: const Text('Peminjaman'),
+                subtitle: const Text('Pinjam barang dari gudang'),
+                onTap: () => Navigator.pop(ctx, 'PEMINJAMAN'),
+              ),
+              ListTile(
+                leading: Icon(Icons.exit_to_app_rounded, color: AppColors.gold),
+                title: const Text('Ambil'),
+                subtitle: const Text('Ambil barang untuk dipakai langsung'),
+                onTap: () => Navigator.pop(ctx, 'PENGAMBILAN'),
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.assignment_return_outlined,
+                  color: AppColors.gold,
+                ),
+                title: const Text('Pengembalian'),
+                subtitle: const Text('Kembalikan barang yang dipinjam'),
+                onTap: () => Navigator.pop(ctx, 'RETURN'),
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.inventory_2_outlined,
+                  color: AppColors.gold,
+                ),
+                title: const Text('Penyimpanan'),
+                subtitle: const Text('Simpan barang yang dilepas dari unit'),
+                onTap: () => Navigator.pop(ctx, 'STORE'),
+              ),
+              const SizedBox(height: 12),
+            ],
+          ),
         ),
       ),
     );
     if (!mounted || choice == null) return;
     switch (choice) {
+      case 'BAHAN':
+        final ok = await WarehouseRequestSheet.show(
+          context: context,
+          transactionType: 'PENGAMBILAN',
+          itemCategory: 'BAHAN',
+        );
+        if (ok && mounted) _loadAll();
       case 'PEMINJAMAN':
       case 'PENGAMBILAN':
         final ok = await WarehouseRequestSheet.show(
@@ -1192,10 +1189,6 @@ class _WarehouseRequestPageState extends State<WarehouseRequestPage>
                   itemBuilder: (_, i) => _LogCard(
                     log: items[i],
                     canApprove: _canApprove,
-                    canProcessWarehouse: _canProcessWarehouse,
-                    forceWarehouseProcessing:
-                        _isWarehouseStaffByPermissionsOnly,
-                    currentRole: _role,
                     currentUserId: _session.userId ?? _session.employeeId ?? '',
                     repo: _repo,
                     onDone: _loadAll,
@@ -2097,9 +2090,7 @@ class _LogCard extends StatelessWidget {
   const _LogCard({
     required this.log,
     required this.canApprove,
-    required this.canProcessWarehouse,
-    required this.forceWarehouseProcessing,
-    required this.currentRole,
+
     required this.currentUserId,
     required this.repo,
     required this.onDone,
@@ -2111,9 +2102,6 @@ class _LogCard extends StatelessWidget {
 
   final WarehouseLog log;
   final bool canApprove;
-  final bool canProcessWarehouse;
-  final bool forceWarehouseProcessing;
-  final String currentRole;
   final String currentUserId;
   final WarehouseRepository repo;
   final VoidCallback onDone;
@@ -2125,40 +2113,16 @@ class _LogCard extends StatelessWidget {
   static final _df = DateFormat('d MMM yy', 'id_ID');
   bool get _isOwner =>
       currentUserId.isNotEmpty && log.employeeId == currentUserId;
-  bool get _isWarehouseProcessor =>
-      canProcessWarehouse &&
-      (forceWarehouseProcessing ||
-          _canProcessWarehouseCategory(currentRole, log.itemCategory));
-  bool get _isPrivilegedReleaseRole =>
-      _isWarehouseProcessor ||
-      {
-        'KD',
-        'KEPALA_GUDANG',
-        'PPIC',
-        'ADMIN',
-        'KETUA_DIVISI',
-        'PPC',
-        'MANAGER_GUDANG',
-        'MIS',
-      }.contains(currentRole.toUpperCase());
-  bool get _canReady =>
-      _isWarehouseProcessor &&
-      log.isApproved &&
-      !log.isPenyimpanan &&
-      log.isOpen;
-  bool get _canLocate =>
-      _isWarehouseProcessor && log.isPenyimpanan && log.isStored;
-  bool get _canStore => _isWarehouseProcessor && log.isReturned;
-  bool get _canRelease => (_isPrivilegedReleaseRole || _isOwner) && log.isReady;
-  bool get _canInstall => _isOwner && log.isReleased;
-  bool get _canReturn => _isOwner && (log.isReleased || log.isInstalled);
-  bool get _canRemindReturn =>
-      !_isOwner && _isWarehouseProcessor && (log.isReleased || log.isInstalled);
-  bool get _canMatchName =>
-      _isPrivilegedReleaseRole &&
-      !log.isRejected &&
-      !log.isReturned &&
-      !log.isStored;
+  bool _allowed(String action) =>
+      canProcessWarehouseAction(sl<SessionManager>(), log, action);
+  bool get _canReady => _allowed('ready');
+  bool get _canLocate => _allowed('locate');
+  bool get _canStore => _allowed('store');
+  bool get _canRelease => _allowed('release');
+  bool get _canInstall => _allowed('install');
+  bool get _canReturn => _allowed('return');
+  bool get _canRemindReturn => _allowed('remind_return');
+  bool get _canMatchName => _allowed('match_name');
 
   // status colours / icons ──────────────────────────────────────
   Color get _statusColor {
@@ -2367,17 +2331,8 @@ class _LogCard extends StatelessWidget {
     );
   }
 
-  bool get _canApproveThis {
-    if (!canApprove) return false;
-    final r = currentRole.toUpperCase();
-    if (r == 'ADMIN' || r == 'MIS') return log.isAnyPending;
-    if (r == 'KD' || r == 'KETUA_DIVISI') return log.isPendingKd;
-    if (r == 'KEPALA_GUDANG' || r == 'ADMIN_GUDANG' || r == 'GUDANG') {
-      return log.isPendingWh;
-    }
-    if (r == 'PPIC' || r == 'PPC') return log.isPendingPpic;
-    return false;
-  }
+  bool get _canApproveThis =>
+      canApprove && canApproveWarehouseLog(sl<SessionManager>(), log);
 
   bool _showActions() {
     return _canApproveThis ||

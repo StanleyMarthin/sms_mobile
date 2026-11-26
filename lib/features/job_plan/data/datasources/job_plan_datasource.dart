@@ -73,6 +73,8 @@ abstract class JobPlanDataSource {
     int? verifiedTotalMinutes,
     int? progressSeen,
     String? note,
+    String? actualStart,
+    String? actualFinish,
   });
   Future<Map<String, dynamic>> validatePlan({
     required String planId,

@@ -35,8 +35,6 @@ dependencies:
   # Routing
   go_router: ^14.7.2
 
-  # JSON Serialization
-  json_annotation: ^4.9.0
   equatable: ^2.0.5
 
   # Utilities
@@ -69,12 +67,14 @@ dev_dependencies:
 
   flutter_lints: ^5.0.0
 
-  # Code Generation
-  build_runner: ^2.4.13
-  json_serializable: ^6.9.0
-
 flutter:
   uses-material-design: true
 
   assets:
     - assets/images/
+
+  fonts:
+    - family: StanleyCinzel
+      fonts:
+        - asset: assets/fonts/Cinzel-SemiBold.ttf
+          weight: 600

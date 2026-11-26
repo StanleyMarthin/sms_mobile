@@ -20,6 +20,9 @@ import 'wo_detail_page.dart';
 import 'wo_create_page.dart';
 import '../widgets/wo_card.dart';
 
+bool canCreateWorkOrder(SessionManager session) =>
+    session.mobileEnabled && session.hasPerm(Perms.woCreate);
+
 class WorkOrderPage extends StatefulWidget {
   const WorkOrderPage({super.key, this.focusWoId});
   final String? focusWoId;
@@ -58,7 +61,7 @@ class _WorkOrderPageState extends State<WorkOrderPage>
   @override
   Widget build(BuildContext context) {
     final session = sl<SessionManager>();
-    final canCreate = session.isKdAccess && session.hasPerm(Perms.woCreate);
+    final canCreate = canCreateWorkOrder(session);
 
     return BlocProvider.value(
       value: _bloc,

@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'package:go_router/go_router.dart';
 
 import '../di/injection.dart';
+import '../auth/rbac.dart';
 import '../presentation/feature_shell_page.dart';
 import '../session/session_manager.dart';
 import '../../features/auth/presentation/pages/login_page.dart';
@@ -22,7 +23,6 @@ import '../../features/home/presentation/pages/home_page.dart';
 import '../../features/job_plan/presentation/pages/job_plan_detail_page.dart';
 import '../../features/job_plan/presentation/pages/job_plan_page.dart';
 import '../../features/job_plan/presentation/utils/job_plan_navigation.dart';
-import '../../features/job_plan/presentation/pages/job_plan_monitoring_page.dart';
 import '../../features/job_plan/presentation/pages/job_plan_validation_page.dart';
 import '../../features/job_plan/presentation/utils/job_plan_access.dart';
 import '../../features/notifications/presentation/pages/notifications_page.dart';
@@ -38,7 +38,7 @@ import '../../features/unit_preparation/presentation/pages/unit_preparation_page
 late GoRouter appRouter;
 
 /// Creates and assigns the GoRouter instance for declarative navigation.
-GoRouter createRouter() {
+GoRouter createRouter({Future<void> Function()? initializeRuntime}) {
   appRouter = GoRouter(
     initialLocation: '/splash',
     refreshListenable: sl<SessionManager>(),
@@ -60,14 +60,32 @@ GoRouter createRouter() {
         if (loc == '/login' || loc == '/splash') return '/home';
       }
 
+      if (isLoggedIn &&
+          loc != '/access-denied' &&
+          !canOpenMobileRoute(session, loc)) {
+        return '/access-denied';
+      }
       final jobPlanRedirect = JobPlanNavigation.redirect(state.uri);
       if (jobPlanRedirect != null) return jobPlanRedirect;
       return null;
     },
     routes: [
-      GoRoute(path: '/splash', builder: (context, state) => SplashPage()),
+      GoRoute(
+        path: '/splash',
+        builder: (context, state) =>
+            SplashPage(initializeRuntime: initializeRuntime),
+      ),
       GoRoute(path: '/login', builder: (context, state) => LoginPage()),
       GoRoute(path: '/home', builder: (context, state) => HomePage()),
+      GoRoute(
+        path: '/access-denied',
+        builder: (context, state) => const FeatureShellPage(
+          title: 'Akses dibatasi',
+          child: Center(
+            child: Text('Akun Anda tidak memiliki akses ke halaman ini.'),
+          ),
+        ),
+      ),
       GoRoute(path: '/dashboard', redirect: (context, state) => '/home'),
       GoRoute(
         path: '/job-plans/v2',
@@ -140,11 +158,10 @@ GoRouter createRouter() {
       ),
       GoRoute(
         path: '/plans/monitoring',
-        builder: (context, state) => _jobPlanShell(
-          route: '/plans/monitoring',
-          title: 'Job Monitoring',
-          child: const JobPlanMonitoringPage(),
-        ),
+        redirect: (context, state) => Uri(
+          path: '/tasks',
+          queryParameters: state.uri.queryParameters,
+        ).toString(),
       ),
       GoRoute(
         path: '/plans/validation',

@@ -16,6 +16,9 @@ analyzer:
     - "ARCHITECTURE_DIAGRAMS.dart"
     - "ARCHITECTURE_PATTERNS.dart"
     - "STEP1_QUICKREF.dart"
+    - build/**
+    - android/**
+    - ios/**
 
 linter:
   # The lint rules applied to this project can be customized in the

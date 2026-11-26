@@ -3,7 +3,7 @@ Tujuan: Implementasi HTTP datasource task execution untuk mobile.
 Caller: TaskRepositoryImpl.
 Dependensi: ApiClient, ApiEndpoints, SessionManager, TimeParser.
 Main Functions: getTodaysTasks, startJobExecution, submitTaskExecution.
-Side Effects: HTTP GET/POST/PUT ke service sm_tasks.
+Side Effects: HTTP GET task/unggahan dan POST eksekusi ke runtime Job Plan.
 */
 import '../../../../core/network/api_client.dart';
 import '../../../../core/network/api_endpoints.dart';
@@ -13,12 +13,6 @@ import '../../domain/entities/task_execution_log.dart';
 import '../models/task_model.dart';
 import 'remote_task_datasource.dart';
 
-/// Real API implementation of [RemoteTaskDataSource].
-///
-/// Connects to:
-/// - GET /tasks (mechanic's own tasks for today)
-/// - POST /tasks action=start (JSON body)
-/// - PUT /tasks action=submit (JSON body)
 class ApiTaskDataSource implements RemoteTaskDataSource {
   final ApiClient apiClient;
   final SessionManager sessionManager;
@@ -105,78 +99,39 @@ class ApiTaskDataSource implements RemoteTaskDataSource {
     int? plannedStartMinute,
     int? plannedWorkMinutes,
   }) async {
+    if (!isV2) {
+      throw ClientException(
+        statusCode: 409,
+        message:
+            'Plan historis hanya dapat dibaca. Buat penugasan baru dari Countdown.',
+      );
+    }
     _assertRemotePhotoUrl(photoBefore1Path, 'photoBefore1');
     _assertRemotePhotoUrl(photoBefore2Path, 'photoBefore2');
 
-    if (isV2) {
-      final action = v2Action == 'resume' ? 'resume' : 'start';
-      final payload = _v2ExecutionPayload(
-        planId: plandailyId,
-        action: action,
-        commandId: commandId,
-        expectedVersion: expectedVersion,
-        timestampField: action == 'resume' ? 'resumeAt' : 'startedAt',
-        plannedStartMinute: plannedStartMinute,
-        plannedWorkMinutes: plannedWorkMinutes,
-      );
-      final response = await apiClient.post(
-        ApiEndpoints.jobPlanV2Execution(plandailyId),
-        data: payload,
-      );
-      return TaskModel.fromJson({
-        'planId': plandailyId,
-        ..._responsePayload(response.data),
-      });
-    }
-
-    // BE action=start: generates startTime itself — do NOT send startTime.
-    // photoBefore1 wajib diisi (BE validates), photoBefore2/3 optional.
-    final payload = <String, dynamic>{
-      'action': 'start',
-      'plandailyId': plandailyId,
-      'userId': sessionManager.userId ?? sessionManager.employeeId ?? '',
-      if (photoBefore1Path != null && photoBefore1Path.isNotEmpty)
-        'photoBefore1': photoBefore1Path,
-      if (photoBefore2Path != null && photoBefore2Path.isNotEmpty)
-        'photoBefore2': photoBefore2Path,
-    };
-
+    final action = v2Action == 'resume' ? 'resume' : 'start';
+    final payload = _v2ExecutionPayload(
+      planId: plandailyId,
+      action: action,
+      commandId: commandId,
+      expectedVersion: expectedVersion,
+      timestampField: action == 'resume' ? 'resumeAt' : 'startedAt',
+      plannedStartMinute: plannedStartMinute,
+      plannedWorkMinutes: plannedWorkMinutes,
+    );
+    final before = [
+      photoBefore1Path,
+      photoBefore2Path,
+    ].whereType<String>().where((url) => url.isNotEmpty).toList();
+    if (before.isNotEmpty) payload['photos'] = {'before': before};
     final response = await apiClient.post(
-      ApiEndpoints.taskStart,
+      ApiEndpoints.jobPlanV2Execution(plandailyId),
       data: payload,
     );
-
-    final data = response.data as Map<String, dynamic>? ?? {};
-    final respData = data['data'] as Map<String, dynamic>? ?? {};
-    final startTime =
-        respData['startTime'] as String? ??
-        TimeParser.formatIsoWithOffset(DateTime.now());
-
-    // Return a minimal TaskModel with updated start info
-    // The BLoC will refresh the full list after start
-    return TaskModel(
-      plandailyId: plandailyId,
-      coreId: '',
-      carId: '',
-      unitName: '',
-      panelName: '',
-      jobName: '',
-      divisionName: sessionManager.divisionName ?? '',
-      status: 'PROSES',
-      isPanelLocked: true,
-      dailyTargetHours: 0,
-      targetHoursRevised: 0,
-      remainingHours: 0,
-      taskDate: DateTime.now().toIso8601String().substring(0, 10),
-      createdAt: TimeParser.formatIsoWithOffset(DateTime.now()),
-      startedAt: startTime,
-      taskCategory: '',
-      jobDescription: '',
-      instruction: '',
-      ownerName: sessionManager.fullName ?? '',
-      totalActualHours: 0,
-      hasMonitoringRecord: false,
-    );
+    return TaskModel.fromJson({
+      'planId': plandailyId,
+      ..._responsePayload(response.data),
+    });
   }
 
   @override
@@ -187,149 +142,72 @@ class ApiTaskDataSource implements RemoteTaskDataSource {
     String? commandId,
     int? expectedVersion,
   }) async {
-    if (isV2) {
-      final payload = _v2ExecutionPayload(
-        planId: plandailyId,
-        action: 'finish',
-        commandId: commandId,
-        expectedVersion: expectedVersion,
-        timestampField: 'finishedAt',
-      )..['manualBreakMinutes'] = breakDurationMinutes;
-      final response = await apiClient.post(
-        ApiEndpoints.jobPlanV2Execution(plandailyId),
-        data: payload,
+    if (!isV2) {
+      throw ClientException(
+        statusCode: 409,
+        message:
+            'Plan historis hanya dapat dibaca. Buat penugasan baru dari Countdown.',
       );
-      return TaskModel.fromJson({
-        'planId': plandailyId,
-        ..._responsePayload(response.data),
-      });
     }
-
-    final payload = <String, dynamic>{
-      'action': 'submit',
-      'plandailyId': plandailyId,
-      'userId': sessionManager.userId ?? sessionManager.employeeId ?? '',
-      'startTime': TimeParser.formatIsoWithOffset(DateTime.now()),
-      'finishTime': TimeParser.formatIsoWithOffset(DateTime.now()),
-      'breakDurationMinutes': breakDurationMinutes,
-      'progressPercent': 100,
-      'status': 'done',
-    };
-
-    final response = await apiClient.put(
-      ApiEndpoints.taskSubmit,
+    final payload = _v2ExecutionPayload(
+      planId: plandailyId,
+      action: 'finish',
+      commandId: commandId,
+      expectedVersion: expectedVersion,
+      timestampField: 'finishedAt',
+    )..['manualBreakMinutes'] = breakDurationMinutes;
+    final response = await apiClient.post(
+      ApiEndpoints.jobPlanV2Execution(plandailyId),
       data: payload,
     );
-
-    final data = response.data as Map<String, dynamic>? ?? {};
-
-    return TaskModel(
-      plandailyId: plandailyId,
-      coreId: '',
-      carId: '',
-      unitName: '',
-      panelName: '',
-      jobName: '',
-      divisionName: sessionManager.divisionName ?? '',
-      status: _normalizeTaskStatus(data['status'] as String? ?? 'DONE'),
-      isPanelLocked: false,
-      dailyTargetHours: 0,
-      targetHoursRevised: 0,
-      remainingHours: 0,
-      taskDate: DateTime.now().toIso8601String().substring(0, 10),
-      createdAt: TimeParser.formatIsoWithOffset(DateTime.now()),
-      completedAt: TimeParser.formatIsoWithOffset(DateTime.now()),
-      taskCategory: '',
-      jobDescription: '',
-      instruction: '',
-      ownerName: sessionManager.fullName ?? '',
-      totalActualHours: (data['duration'] as num?)?.toDouble() ?? 0,
-      hasMonitoringRecord: true,
-    );
+    return TaskModel.fromJson({
+      'planId': plandailyId,
+      ..._responsePayload(response.data),
+    });
   }
 
   @override
   Future<TaskModel> submitTaskExecution(TaskExecutionLog log) async {
-    final userId = sessionManager.userId ?? sessionManager.employeeId ?? '';
+    if (!log.isV2) {
+      throw ClientException(
+        statusCode: 409,
+        message:
+            'Plan historis hanya dapat dibaca. Buat penugasan baru dari Countdown.',
+      );
+    }
     final normalizedStatus = log.status.trim().toLowerCase();
     _assertRemotePhotoUrl(log.photoProcess, 'photoProcess1');
     _assertRemotePhotoUrl(log.photoAfter, 'photoAfter1');
 
-    if (log.isV2) {
-      final action = normalizedStatus == 'done' ? 'finish' : 'hold';
-      final payload = _v2ExecutionPayload(
-        planId: log.plandailyId,
-        action: action,
-        commandId: log.commandId,
-        expectedVersion: log.expectedVersion,
-        timestampField: action == 'finish' ? 'finishedAt' : 'heldAt',
-        timestamp: log.finishTime,
-      )..['manualBreakMinutes'] = log.breakDurationMinutes;
-      if (log.dailyNotes != null) payload['note'] = log.dailyNotes;
-      final response = await apiClient.post(
-        ApiEndpoints.jobPlanV2Execution(log.plandailyId),
-        data: payload,
-      );
-      return TaskModel.fromJson({
-        'planId': log.plandailyId,
-        ..._responsePayload(response.data),
-      });
-    }
-
-    // Logic Suggestion: Always use PUT action=submit even for pending status
-    // so the backend can record finishTime, duration, and close the session.
-    // This solves "waktu masih berjalan" issue where the backend actual record
-    // stays open without a finish_time.
-    final payload = <String, dynamic>{
-      'action': 'submit',
-      'plandailyId': log.plandailyId,
-      'userId': userId,
-      'startTime': log.startTime,
-      'finishTime': log.finishTime,
-      'breakDurationMinutes': log.breakDurationMinutes,
-      'progressPercent': log.progressPercent.toInt(),
-      'status': normalizedStatus,
-      if (log.dailyNotes != null) 'dailyNotes': log.dailyNotes,
-      if (log.photoProcess != null && log.photoProcess!.isNotEmpty)
-        'photoProcess1': log.photoProcess,
-      if (log.photoAfter != null && log.photoAfter!.isNotEmpty)
-        'photoAfter1': log.photoAfter,
+    final action = log.v2Action ?? 'finish';
+    final payload = _v2ExecutionPayload(
+      planId: log.plandailyId,
+      action: action,
+      commandId: log.commandId,
+      expectedVersion: log.expectedVersion,
+      timestampField: action == 'finish' ? 'finishedAt' : 'heldAt',
+      timestamp: log.finishTime,
+    )..['manualBreakMinutes'] = log.breakDurationMinutes;
+    payload['progressPercent'] = log.progressPercent;
+    if (action == 'finish') payload['status'] = normalizedStatus;
+    if (log.dailyNotes != null) payload['note'] = log.dailyNotes;
+    final photos = {
       if (log.photoBefore != null && log.photoBefore!.isNotEmpty)
-        'photoBefore1': log.photoBefore,
+        'before': [log.photoBefore],
+      if (log.photoProcess != null && log.photoProcess!.isNotEmpty)
+        'process': [log.photoProcess],
+      if (log.photoAfter != null && log.photoAfter!.isNotEmpty)
+        'after': [log.photoAfter],
     };
-
-    final response = await apiClient.put(
-      ApiEndpoints.taskSubmit,
+    if (photos.isNotEmpty) payload['photos'] = photos;
+    final response = await apiClient.post(
+      ApiEndpoints.jobPlanV2Execution(log.plandailyId),
       data: payload,
     );
-
-    final data = response.data as Map<String, dynamic>? ?? {};
-
-    return TaskModel(
-      plandailyId: log.plandailyId,
-      coreId: '',
-      carId: '',
-      unitName: '',
-      panelName: '',
-      jobName: '',
-      divisionName: sessionManager.divisionName ?? '',
-      status: _normalizeTaskStatus(data['status'] as String? ?? log.status),
-      isPanelLocked: false,
-      dailyTargetHours: 0,
-      targetHoursRevised: 0,
-      remainingHours: 0,
-      taskDate: DateTime.now().toIso8601String().substring(0, 10),
-      createdAt: DateTime.now().toUtc().toIso8601String(),
-      startedAt: log.startTime,
-      completedAt: log.finishTime,
-      taskCategory: '',
-      jobDescription: '',
-      instruction: '',
-      ownerName: sessionManager.fullName ?? '',
-      totalActualHours: (data['duration'] as num?)?.toDouble() ?? 0,
-      submittedProgressPercent: log.progressPercent,
-      hasMonitoringRecord: true,
-    );
+    return TaskModel.fromJson({
+      'planId': log.plandailyId,
+      ..._responsePayload(response.data),
+    });
   }
 
   @override
@@ -362,34 +240,6 @@ class ApiTaskDataSource implements RemoteTaskDataSource {
       throw DataFormatException(message: 'upload_url tidak ditemukan');
     }
     return uploadUrl;
-  }
-
-  String _normalizeTaskStatus(String raw) {
-    final value = raw.trim().toUpperCase();
-    switch (value) {
-      case 'DONE':
-      case 'QC_READY':
-      case 'READY_QC':
-        return 'DONE';
-      case 'CANCEL':
-      case 'CANCELLED':
-        return 'CANCEL';
-      case 'PENDING':
-        return 'PENDING';
-      case 'PLAN':
-      case 'ASSIGNED':
-        return 'PLAN';
-      case 'SUBMITTED':
-        return 'SUBMITTED';
-      case 'PROSES':
-      case 'IN_PROGRESS':
-      case 'ON_PROGRESS':
-      case 'ONPROGRESS':
-      case 'CHECK_PROGRESS':
-        return 'PROSES';
-      default:
-        return 'PLAN';
-    }
   }
 
   /// Maps a ViewTask-style JSON from GET /tasks response to TaskModel.
@@ -433,6 +283,8 @@ class ApiTaskDataSource implements RemoteTaskDataSource {
           timestamp ?? TimeParser.formatIsoWithOffset(DateTime.now()),
       if (plannedStartMinute != null) 'plannedStartMinute': plannedStartMinute,
       if (plannedWorkMinutes != null) 'plannedWorkMinutes': plannedWorkMinutes,
+      if (action == 'resume')
+        'taskDate': DateTime.now().toIso8601String().substring(0, 10),
     };
   }
 }

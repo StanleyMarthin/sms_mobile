@@ -1,6 +1,6 @@
 /*
 Tujuan: Browser mobile read-only untuk Job Actual, Monitoring, dan Validasi Job Plan.
-Caller: JobPlanMonitoringPage, JobPlanValidationPage, dan halaman operasional terkait.
+Caller: JobPlanVerificationView, JobPlanValidationPage, dan halaman operasional terkait.
 Dependensi: JobPlanRepository, JobPlan entity/options.
 Main Functions: JobPlanOperationalBrowser.
 Side Effects: HTTP GET list operational plan melalui repository saat initialPlans tidak diberikan.
@@ -13,6 +13,8 @@ import 'package:sm_system/core/di/injection.dart';
 import '../../domain/entities/job_plan.dart';
 import '../../domain/entities/job_plan_options.dart';
 import '../../domain/repositories/job_plan_repository.dart';
+import '../utils/job_plan_division_helper.dart';
+import 'job_plan_division_section.dart';
 
 typedef JobPlanPredicate = bool Function(JobPlan plan);
 typedef JobPlanActionBuilder =
@@ -32,6 +34,8 @@ class JobPlanOperationalBrowser extends StatefulWidget {
     this.repository,
     this.executionState,
     this.showMonitoringSummary = false,
+    this.groupByDivision = false,
+    this.compactFilters = false,
   });
 
   final List<JobPlan>? initialPlans;
@@ -41,6 +45,8 @@ class JobPlanOperationalBrowser extends StatefulWidget {
   final JobPlanPredicate predicate;
   final JobPlanActionBuilder actionBuilder;
   final bool showMonitoringSummary;
+  final bool groupByDivision;
+  final bool compactFilters;
 
   @override
   State<JobPlanOperationalBrowser> createState() =>
@@ -51,6 +57,7 @@ class _JobPlanOperationalBrowserState extends State<JobPlanOperationalBrowser> {
   late final JobPlanRepository _repository =
       widget.repository ?? sl<JobPlanRepository>();
   late DateTime _date = _initialDate();
+  bool _filtersVisible = false;
   String? _divisionId;
   String? _unitId;
   String? _employeeId;
@@ -65,15 +72,20 @@ class _JobPlanOperationalBrowserState extends State<JobPlanOperationalBrowser> {
 
   Future<List<JobPlan>> _load() {
     if (widget.initialPlans != null) return Future.value(widget.initialPlans!);
-    return _repository.listOperationalPlans(
-      date: _dateString(_date),
-      executionState: widget.executionState,
-      limit: 100,
+    return loadJobPlanPages(
+      (page, limit) => _repository.listOperationalPlans(
+        date: _dateString(_date),
+        executionState: widget.executionState,
+        page: page,
+        limit: limit,
+      ),
     );
   }
 
   Future<void> _reload() async {
-    setState(() => _future = _load());
+    setState(() {
+      _future = _load();
+    });
     await _future;
   }
 
@@ -91,12 +103,22 @@ class _JobPlanOperationalBrowserState extends State<JobPlanOperationalBrowser> {
           );
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 12),
+                Text('Memuat rencana kerja...'),
+              ],
+            ),
+          );
         }
 
         final candidates = snapshot.data!.where(widget.predicate).toList();
         final visiblePlans = _applyLocalFilters(candidates);
         final options = _optionsFromPlans(candidates);
+        final groups = groupJobPlansByDivision(visiblePlans);
 
         return RefreshIndicator(
           onRefresh: _reload,
@@ -104,44 +126,97 @@ class _JobPlanOperationalBrowserState extends State<JobPlanOperationalBrowser> {
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
             children: [
-              _JobPlanOperationalFilters(
-                date: _date,
-                divisions: options.divisions,
-                units: options.units,
-                employees: options.employees,
-                divisionId: _divisionId,
-                unitId: _unitId,
-                employeeId: _employeeId,
-                onDateChanged: (date) {
-                  setState(() {
-                    _date = date;
-                    _future = _load();
-                  });
-                },
-                onDivisionChanged: (id) {
-                  setState(() {
-                    _divisionId = id;
-                    _unitId = null;
-                    _employeeId = null;
-                  });
-                },
-                onUnitChanged: (id) => setState(() => _unitId = id),
-                onEmployeeChanged: (id) => setState(() => _employeeId = id),
-              ),
-              const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text(
-                  '${visiblePlans.length} rencana',
-                  style: Theme.of(context).textTheme.bodyMedium,
+              if (widget.compactFilters)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _dateString(_date),
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          ),
+                          Text(
+                            '${visiblePlans.length} rencana',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton.outlined(
+                      tooltip: 'Filter pengajuan',
+                      isSelected: _filtersVisible,
+                      onPressed: () =>
+                          setState(() => _filtersVisible = !_filtersVisible),
+                      style: IconButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      icon: const Icon(Icons.tune_rounded, size: 20),
+                    ),
+                  ],
                 ),
-              ),
+              if (!widget.compactFilters || _filtersVisible)
+                _JobPlanOperationalFilters(
+                  date: _date,
+                  divisions: options.divisions,
+                  units: options.units,
+                  employees: options.employees,
+                  divisionId: _divisionId,
+                  unitId: _unitId,
+                  employeeId: _employeeId,
+                  onDateChanged: (date) {
+                    setState(() {
+                      _date = date;
+                      _divisionId = null;
+                      _unitId = null;
+                      _employeeId = null;
+                      _future = _load();
+                    });
+                  },
+                  onDivisionChanged: (id) {
+                    setState(() {
+                      _divisionId = id;
+                      _unitId = null;
+                      _employeeId = null;
+                    });
+                  },
+                  onUnitChanged: (id) => setState(() {
+                    _unitId = id;
+                    _employeeId = null;
+                  }),
+                  onEmployeeChanged: (id) => setState(() => _employeeId = id),
+                ),
+              if (!widget.compactFilters) const SizedBox(height: 12),
+              if (!widget.compactFilters)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '${visiblePlans.length} rencana',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
               const SizedBox(height: 8),
               if (visiblePlans.isEmpty)
                 SizedBox(
                   height: 160,
                   child: Center(child: Text(widget.emptyLabel)),
                 )
+              else if (widget.groupByDivision)
+                for (final group in groups)
+                  JobPlanDivisionSection(
+                    key: ValueKey('division-${group.id}'),
+                    group: group,
+                    initiallyExpanded: groups.length == 1,
+                    itemBuilder: (plan) => _JobPlanOperationalCard(
+                      plan: plan,
+                      showMonitoringSummary: widget.showMonitoringSummary,
+                      action: widget.actionBuilder(context, plan, _reload),
+                    ),
+                  )
               else
                 for (var i = 0; i < visiblePlans.length; i++) ...[
                   _JobPlanOperationalCard(
@@ -296,6 +371,25 @@ class _JobPlanOperationalCard extends StatelessWidget {
             _InfoLine(label: 'Jobdesc', value: plan.resolvedCountdownName),
             if (plan.note.trim().isNotEmpty)
               _InfoLine(label: 'Instruksi', value: plan.note),
+            if (showMonitoringSummary) ...[
+              _InfoLine(label: 'Progres', value: '${plan.progress}%'),
+              if (plan.executionNote?.trim().isNotEmpty == true)
+                _InfoLine(
+                  label: 'Catatan pelaksana',
+                  value: plan.executionNote!,
+                ),
+              for (var i = 0; i < plan.executionSegments.length; i++)
+                _InfoLine(
+                  label: 'Sesi ${i + 1}',
+                  value: _segmentLabel(plan.executionSegments[i]),
+                ),
+              if (plan.activeSegmentStartedAt?.isNotEmpty == true)
+                _InfoLine(
+                  label: 'Sesi berjalan',
+                  value:
+                      'Mulai ${_executionClock(plan.activeSegmentStartedAt!)}',
+                ),
+            ],
             if (showMonitoringSummary)
               for (final item in _monitoringSummaries(plan))
                 _InfoLine(label: item.label, value: item.value),
@@ -336,6 +430,21 @@ class _JobPlanOperationalCard extends StatelessWidget {
   }
 }
 
+String _executionClock(String value) {
+  final parsed = DateTime.tryParse(value)?.toLocal();
+  if (parsed == null) return _clockLabel(value);
+  return '${parsed.hour.toString().padLeft(2, '0')}:${parsed.minute.toString().padLeft(2, '0')}';
+}
+
+String _segmentLabel(JobPlanExecutionSegment segment) {
+  final reason = switch (segment.closeReason.toUpperCase()) {
+    'HOLD' => 'Ditunda',
+    'FINISH' => 'Sesi diselesaikan',
+    _ => segment.closeReason,
+  };
+  return '${_executionClock(segment.startedAt)} - ${_executionClock(segment.finishedAt)} | ${segment.workedMinutes} menit | $reason';
+}
+
 List<_MonitoringSummary> _monitoringSummaries(JobPlan plan) {
   if (plan.monitoringHistory.isNotEmpty) {
     return plan.monitoringHistory.take(3).map((item) {
@@ -357,6 +466,8 @@ List<_MonitoringSummary> _monitoringSummaries(JobPlan plan) {
 String _clockLabel(String? value) {
   final text = value?.trim() ?? '';
   if (text.isEmpty || text == '-') return '-';
+  final parsed = DateTime.tryParse(text)?.toLocal();
+  if (parsed != null) return _executionClock(text);
   if (text.contains('T')) {
     final time = text.split('T').last;
     return time.length >= 5 ? time.substring(0, 5) : time;
@@ -521,11 +632,11 @@ class _StatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
+    final color = Theme.of(context).colorScheme.onSurface;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        border: Border.all(color: color.withValues(alpha: 0.35)),
+        border: Border.all(color: color.withValues(alpha: 0.6)),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(

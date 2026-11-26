@@ -11,6 +11,69 @@ import 'package:sm_system/features/qc/data/datasources/qc_datasource.dart';
 import 'package:sm_system/features/qc/data/repositories/qc_repository_impl.dart';
 
 void main() {
+  test(
+    'normalizes returned QC result without changing command identity',
+    () async {
+      final result =
+          await QcRepositoryImpl(
+            dataSource: _QcV2DataSource(
+              submission: {
+                'qcId': 'Qc-Mixed',
+                'result': ' pass ',
+                'nextAction': ' rework ',
+              },
+            ),
+          ).submitV2Qc(
+            coreId: 'Core-Mixed',
+            commandId: 'Command-Mixed',
+            expectedVersion: 1,
+            action: 'PASS',
+          );
+      expect(result.qcId, 'Qc-Mixed');
+      expect(result.result, 'PASS');
+      expect(result.nextAction, 'REWORK');
+    },
+  );
+
+  test(
+    'normalizes QC states and results without inventing an acceptance',
+    () async {
+      final repo = QcRepositoryImpl(
+        dataSource: _QcV2DataSource(
+          overrides: {
+            'countdownStatus': ' ready_qc ',
+            'qcState': ' waiting_qa ',
+            'latestQcResult': ' lolos ',
+            'latestQcLevel': ' qc_qa ',
+          },
+        ),
+      );
+      final item = (await repo.getV2Queue()).items.single;
+      expect(item.countdownStatus, 'READY_QC');
+      expect(item.qcState, 'WAITING_QA');
+      expect(item.latestQcResult, 'LOLOS');
+      expect(item.latestQcLevel, 'QC_QA');
+
+      final unknown = (await QcRepositoryImpl(
+        dataSource: _QcV2DataSource(overrides: {'qcState': 'future_state'}),
+      ).getV2Queue()).items.single;
+      expect(unknown.qcState, 'FUTURE_STATE');
+      expect(unknown.latestQcResult, isNull);
+    },
+  );
+
+  test(
+    'normalizes QC legacy monitoring rows at the repository boundary',
+    () async {
+      final item = (await QcRepositoryImpl(
+        dataSource: _QcV2DataSource(),
+      ).getQcItems(divisionId: '10')).groups.single.jobdescs.single;
+      expect(item.countdownStatus, 'DONE');
+      expect(item.qcLevel, 'QC_QA');
+      expect(item.qcLastStatus, 'LOLOS');
+    },
+  );
+
   test('maps QC V2 queue from backend ids and display snapshots', () async {
     final repo = QcRepositoryImpl(dataSource: _QcV2DataSource());
 
@@ -32,6 +95,37 @@ void main() {
 }
 
 class _QcV2DataSource implements QcDataSource {
+  _QcV2DataSource({this.overrides = const {}, this.submission = const {}});
+
+  final Map<String, dynamic> overrides;
+  final Map<String, dynamic> submission;
+
+  @override
+  Future<Map<String, dynamic>> getQcItemsByDivisionId({
+    required String divisionId,
+    String? unitId,
+    String? search,
+    int page = 1,
+    int pageSize = 20,
+  }) async => {
+    'groups': [
+      {
+        'unitId': 'CAR-1',
+        'unitName': 'MB 220S',
+        'jobdescs': [
+          {
+            'coreId': 'CORE-1',
+            'countdownStatus': ' done ',
+            'qcLevel': ' qc_qa ',
+            'qcLastStatus': ' lolos ',
+          },
+        ],
+      },
+    ],
+    'hasMore': false,
+    'total': 1,
+  };
+
   @override
   Future<Map<String, dynamic>> getV2Queue({
     String? divisionId,
@@ -61,6 +155,7 @@ class _QcV2DataSource implements QcDataSource {
           'validatedPlanCount': 2,
           'validatedPlanIds': ['PLAN-1', 'PLAN-2'],
           'version': 3,
+          ...overrides,
         },
       ],
     };
@@ -75,7 +170,7 @@ class _QcV2DataSource implements QcDataSource {
     String? notes,
     List<String>? photos,
     int? inspectionDurationMinutes,
-  }) async => {};
+  }) async => submission;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

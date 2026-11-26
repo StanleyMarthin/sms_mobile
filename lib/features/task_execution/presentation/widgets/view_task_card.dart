@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../domain/entities/view_task_entity.dart';
 import './task_execution_detail_sheet.dart';
+import '../../../job_plan/presentation/widgets/replan_job_button.dart';
 
 int? _clockToMinutes(String value) {
   final parts = value.split(':');
@@ -113,6 +114,11 @@ String _firstActualStartLabel(List<TaskCheckpointSession> history) {
 }
 
 String _actualDurationLabel(ViewTaskEntity task) {
+  if (task.actualMinutes != null) {
+    return task.actualMinutes! > 0
+        ? _formatMinutesLabel(task.actualMinutes!)
+        : '0m';
+  }
   final start = _clockToMinutes(_firstActualStartLabel(task.checkpointHistory));
   final finish = _clockToMinutes(
     _lastActualFinishLabel(task.checkpointHistory),
@@ -225,12 +231,13 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
       planDuration: _formatHoursWithDayAlias(task.dailyTargetHours),
       planTotalDuration: _formatHoursWithDayAlias(task.targetHoursTotal),
       planRemainingDuration: _formatRemainingHoursLabel(task.remainingHours),
-      actualStartTime: task.checkpointHistory.isNotEmpty
-          ? _firstActualStartLabel(task.checkpointHistory)
-          : '--:--',
-      actualFinishTime: task.checkpointHistory.isNotEmpty
-          ? _lastActualFinishLabel(task.checkpointHistory)
-          : '--:--',
+      actualStartTime: task.isV2Plan || task.actualStartTime != '--:--'
+          ? task.actualStartTime
+          : _firstActualStartLabel(task.checkpointHistory),
+      actualFinishTime: task.isV2Plan || task.actualFinishTime != '--:--'
+          ? task.actualFinishTime
+          : _lastActualFinishLabel(task.checkpointHistory),
+      actualFinishLabel: task.isV2Plan ? 'Akhir sesi terakhir' : 'Selesai',
       actualDuration: _actualDurationLabel(task),
       actualWorkedTotal: _formatHoursWithDayAlias(task.hoursUsed),
       progress: task.progressPercent.toDouble(),
@@ -238,7 +245,13 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
       category: 'MAIN', // Default
       operatorName: task.employee.employeeName,
       checkpoints: checkpointItems,
-      actions: widget.actionArea,
+      actions: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.actionArea != null) widget.actionArea!,
+          _replanButton(),
+        ],
+      ),
     );
   }
 
@@ -367,6 +380,7 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
                 ),
               ),
             ],
+            _replanButton(),
           ],
         ),
       ),
@@ -405,6 +419,18 @@ class _ViewTaskCardState extends State<ViewTaskCard> {
       ],
     );
   }
+
+  Widget _replanButton() => ReplanJobButton(
+    planId: widget.task.planDailyId,
+    progress: widget.task.progressPercent,
+    status: widget.task.status,
+    executionState: widget.task.executionState,
+    isRunning:
+        widget.task.executionState == 'RUNNING' ||
+        (widget.task.executionState == null &&
+            widget.task.isInProgress &&
+            widget.task.actualFinishTime == '--:--'),
+  );
 
   Widget _metaBlock({
     required String planText,

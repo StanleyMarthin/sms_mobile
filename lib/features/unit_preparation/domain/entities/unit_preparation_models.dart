@@ -115,6 +115,8 @@ class CatalogBatchItemRow {
     this.itemName,
     this.position,
     this.qtyNormal,
+    this.isPanel = false,
+    this.isRestoration = false,
   });
 
   final String? code;
@@ -122,6 +124,8 @@ class CatalogBatchItemRow {
   final String? itemName;
   final String? position;
   final String? qtyNormal;
+  final bool isPanel;
+  final bool isRestoration;
 }
 
 class CatalogMedia {

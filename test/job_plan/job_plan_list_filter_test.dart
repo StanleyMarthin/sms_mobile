@@ -313,11 +313,16 @@ class _AdvisorSession extends SessionManager {
   String? get accessBucket => 'ADV';
   @override
   bool get mobileEnabled => true;
+  @override
+  bool hasPerm(String permission) => permission == Perms.jobPlanReview;
+  @override
+  bool hasAnyPerm(List<String> permissions) => permissions.any(hasPerm);
 }
 
 JobPlan _v2ApprovalPlan() {
   return JobPlan(
     planId: 'v2-plan-1',
+    availableActions: const ['approve', 'reject', 'correct'],
     coreId: 'CORE-1',
     carId: 'UNIT-1',
     unitId: 'UNIT-1',

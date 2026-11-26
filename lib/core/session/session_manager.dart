@@ -1,3 +1,10 @@
+/*
+Tujuan: Menyimpan snapshot identitas, permission dan scope dari backend.
+Caller: Auth, router dan fitur mobile.
+Dependensi: Storage lokal dan ChangeNotifier.
+Main Functions: login, init, logout, hasPerm, hasAnyPerm, canAccessUnit, canAccessDivision.
+Side Effects: Membaca/menulis session lokal dan memberi notifikasi perubahan.
+*/
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -82,18 +89,16 @@ class SessionManager extends ChangeNotifier {
   int? get roleLevel => _roleLevel;
   String get scopeBasis =>
       _scopeBasis ?? _deriveScopeBasis(accessBucket, _permissions);
-  bool get webEnabled => _webEnabled ?? true;
-  bool get mobileEnabled => _mobileEnabled ?? true;
+  bool get webEnabled => _webEnabled ?? false;
+  bool get mobileEnabled => _mobileEnabled ?? false;
   int? get approvalRank => _approvalRank;
   bool get canViewAllUnits =>
-      _canViewAllUnits ||
-      _permissions.contains(Perms.viewAllUnits) ||
-      accessBucket == 'GLOBAL';
+      _canViewAllUnits || hasPerm(Perms.viewAllUnits) || scopeBasis == 'GLOBAL';
   bool get canViewAssignedUnits =>
       canViewAllUnits ||
       _canViewAssignedUnits ||
-      _permissions.contains(Perms.viewAssignedUnits) ||
-      {'KD', 'ADV', 'KP'}.contains(accessBucket);
+      hasPerm(Perms.viewAssignedUnits) ||
+      const {'ASSIGNED_UNITS', 'ASSIGNED_DIVISIONS'}.contains(scopeBasis);
   List<int> get managedDivisionIds => List.unmodifiable(_managedDivisionIds);
   List<String> get managedUnitIds => List.unmodifiable(_managedUnitIds);
   bool get isGlobalAccess => accessBucket == 'GLOBAL';
@@ -239,8 +244,8 @@ class SessionManager extends ChangeNotifier {
       _write(keyAccessBucket, _accessBucket ?? ''),
       _write(keyRoleLevel, _roleLevel?.toString() ?? ''),
       _write(keyScopeBasis, _scopeBasis ?? ''),
-      _write(keyWebEnabled, (_webEnabled ?? true).toString()),
-      _write(keyMobileEnabled, (_mobileEnabled ?? true).toString()),
+      _write(keyWebEnabled, (_webEnabled ?? false).toString()),
+      _write(keyMobileEnabled, (_mobileEnabled ?? false).toString()),
       _write(keyApprovalRank, _approvalRank?.toString() ?? ''),
       _write(keyCanViewAllUnits, _canViewAllUnits.toString()),
       _write(keyCanViewAssignedUnits, _canViewAssignedUnits.toString()),
@@ -252,11 +257,16 @@ class SessionManager extends ChangeNotifier {
   }
 
   bool hasPerm(String permissionCode) {
-    return _permissions.contains(permissionCode);
+    final code = permissionCode.trim().toUpperCase();
+    return mobileEnabled &&
+        code.isNotEmpty &&
+        _permissions.any(
+          (permission) => permission.trim().toUpperCase() == code,
+        );
   }
 
   bool hasAnyPerm(List<String> codes) {
-    return codes.any((c) => _permissions.contains(c));
+    return codes.any(hasPerm);
   }
 
   bool matchesAccessBucket(String bucket) {
@@ -553,15 +563,14 @@ class SessionManager extends ChangeNotifier {
   }
 
   String _deriveScopeBasis(String? bucket, List<String> permissions) {
-    if (permissions.contains(Perms.viewAllUnits)) return 'GLOBAL';
-    return switch ((bucket ?? '').toUpperCase()) {
-      'GLOBAL' => 'GLOBAL',
-      'KP' => 'ASSIGNED_UNITS',
-      'ADV' => 'ASSIGNED_DIVISIONS',
-      'KD' => 'ASSIGNED_DIVISIONS',
-      'FIELD' => 'SELF_ONLY',
-      _ => 'OWN_DIVISION',
-    };
+    final codes = permissions
+        .map((value) => value.trim().toUpperCase())
+        .toSet();
+    if (codes.contains(Perms.viewAllUnits.toUpperCase())) return 'GLOBAL';
+    if (codes.contains(Perms.viewAssignedUnits.toUpperCase())) {
+      return 'ASSIGNED_UNITS';
+    }
+    return 'SELF_ONLY';
   }
 
   String _normalizeRoleByPermission(

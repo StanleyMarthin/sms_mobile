@@ -18,40 +18,13 @@ class CountdownRepositoryImpl implements CountdownRepository {
   final CountdownDataSource dataSource;
   final QcDataSource? qcDataSource;
 
-  String _normalizeScopeRole(String? role) {
-    final normalized = (role ?? '').trim().toLowerCase();
-    return switch (normalized) {
-      'global' || 'pm' || 'mp' || 'admin' || 'mis' => 'GLOBAL',
-      'kp' || 'kepala_produksi' || 'kepala_project' => 'KP',
-      'adv' || 'advisor' => 'ADV',
-      'kd' || 'ketua_divisi' || 'kepala_divisi' => 'KD',
-      'field' || 'op' || 'team_lapangan' => 'FIELD',
-      _ => normalized.toUpperCase(),
-    };
-  }
-
   @override
   Future<List<CountdownUnit>> getUnits({
     required String? role,
     required String? division,
   }) async {
     final units = await dataSource.getUnits();
-    final normalizedDivision = division?.trim().toUpperCase();
-    final scopeRole = _normalizeScopeRole(role);
-    final canSeeAll =
-        scopeRole == 'GLOBAL' ||
-        scopeRole == 'ADV' ||
-        normalizedDivision == 'MANAGEMENT';
-    final filtered = canSeeAll
-        ? units
-        : units.where((item) {
-            final unitDivision = (item['division'] as String?)
-                ?.trim()
-                .toUpperCase();
-            return unitDivision == normalizedDivision;
-          }).toList();
-    final visibleUnits = filtered.isEmpty ? units : filtered;
-    return visibleUnits.map(_mapUnit).toList();
+    return units.map(_mapUnit).toList();
   }
 
   @override
@@ -298,6 +271,8 @@ class CountdownRepositoryImpl implements CountdownRepository {
         : const {};
     return MasterPanelTrackingPart(
       masterPanelId: _asInt(item['masterPanelId']),
+      parentId: item['parentId'] == null ? null : _asInt(item['parentId']),
+      parentName: _nullableText(item['parentName']),
       componentName: _asText(item['componentName'], 'Tanpa Component'),
       panelName: _asText(item['panelName'], 'Tanpa Panel'),
       namePart: _asText(item['namePart'], 'Item'),
@@ -369,6 +344,14 @@ class CountdownRepositoryImpl implements CountdownRepository {
                 'Countdown',
               ),
               status: _asText(job['status'], 'PLAN'),
+              divisionId: int.tryParse(
+                '${job['division_id'] ?? job['divisionId'] ?? ''}',
+              ),
+              divisionName: _nullableText(
+                job['division_name'] ?? job['divisionName'],
+              ),
+              canOpen: job['can_open'] as bool?,
+              blockedReason: _nullableText(job['blocked_reason']),
             ),
           )
           .where((job) => job.id.isNotEmpty)
@@ -388,6 +371,14 @@ class CountdownRepositoryImpl implements CountdownRepository {
               priority: _asText(pr['priority'], 'NORMAL'),
               qty: _asDouble(pr['qty']),
               targetDate: _nullableText(pr['targetDate'] ?? pr['target_date']),
+              divisionId: int.tryParse(
+                '${pr['division_id'] ?? pr['divisionId'] ?? ''}',
+              ),
+              divisionName: _nullableText(
+                pr['division_name'] ?? pr['divisionName'],
+              ),
+              canOpen: pr['can_open'] as bool?,
+              blockedReason: _nullableText(pr['blocked_reason']),
             ),
           )
           .where((pr) => pr.reqId.isNotEmpty)
@@ -400,6 +391,14 @@ class CountdownRepositoryImpl implements CountdownRepository {
               woNumber: _asText(wo['woNumber'] ?? wo['wo_number'], '-'),
               status: _asText(wo['status'], 'OPEN'),
               jobDetail: _asText(wo['jobDetail'] ?? wo['job_detail'], '-'),
+              divisionId: int.tryParse(
+                '${wo['division_id'] ?? wo['divisionId'] ?? ''}',
+              ),
+              divisionName: _nullableText(
+                wo['division_name'] ?? wo['divisionName'],
+              ),
+              canOpen: wo['can_open'] as bool?,
+              blockedReason: _nullableText(wo['blocked_reason']),
             ),
           )
           .where((wo) => wo.reqId.isNotEmpty)
@@ -417,6 +416,14 @@ class CountdownRepositoryImpl implements CountdownRepository {
               status: _nullableText(wov['status']),
               vendorName: _asText(wov['vendorName'] ?? wov['vendor_name'], '-'),
               itemName: _asText(wov['itemName'] ?? wov['item_name'], '-'),
+              divisionId: int.tryParse(
+                '${wov['division_id'] ?? wov['divisionId'] ?? ''}',
+              ),
+              divisionName: _nullableText(
+                wov['division_name'] ?? wov['divisionName'],
+              ),
+              canOpen: wov['can_open'] as bool?,
+              blockedReason: _nullableText(wov['blocked_reason']),
             ),
           )
           .where((wov) => wov.reqId.isNotEmpty)

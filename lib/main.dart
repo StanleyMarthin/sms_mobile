@@ -2,7 +2,7 @@
 Tujuan: Entry point aplikasi mobile SM Workshop dan inisialisasi runtime global.
 Caller: Android/iOS Flutter runner.
 Dependensi: DI, router, SessionManager, FCMService, NotificationInboxService, AppTheme.
-Main Functions: main(), initFcmOrExit(), SmWorkshopApp.
+Main Functions: main(), initializeAppRuntime(), initFcmOrExit(), SmWorkshopApp.
 Side Effects: Init session lokal, FCM permission/token, notification inbox, wakelock, runApp.
 */
 
@@ -24,16 +24,18 @@ import 'core/session/session_manager.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  await initializeDateFormatting('id_ID', null);
   initDependencies();
+  runApp(const SmWorkshopApp());
+}
+
+Future<void> initializeAppRuntime() async {
+  await initializeDateFormatting('id_ID', null);
   await sl<SessionManager>().init();
-  await sl<ConnectivityMonitor>().init();
   await ThemeController.load();
   await sl<NotificationInboxService>().init();
-
-  runApp(SmWorkshopApp());
+  await sl<ConnectivityMonitor>().init();
   unawaited(_startPostRenderServices());
 }
 
@@ -59,8 +61,36 @@ Future<void> initFcmOrExit({
   }
 }
 
-class SmWorkshopApp extends StatelessWidget {
-  const SmWorkshopApp({super.key});
+class SmWorkshopApp extends StatefulWidget {
+  const SmWorkshopApp({
+    super.key,
+    this.initializeRuntime = initializeAppRuntime,
+  });
+
+  final Future<void> Function() initializeRuntime;
+
+  @override
+  State<SmWorkshopApp> createState() => _SmWorkshopAppState();
+}
+
+class _SmWorkshopAppState extends State<SmWorkshopApp> {
+  late final _router = createRouter(initializeRuntime: _initializeRuntime);
+  Future<void>? _runtime;
+
+  Future<void> _initializeRuntime() async {
+    try {
+      await (_runtime ??= widget.initializeRuntime());
+    } catch (_) {
+      _runtime = null;
+      rethrow;
+    }
+  }
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +106,7 @@ class SmWorkshopApp extends StatelessWidget {
           theme: buildAppTheme(),
           darkTheme: buildAppTheme(),
           themeMode: ThemeController.themeMode,
-          routerConfig: createRouter(),
+          routerConfig: _router,
           builder: (context, child) =>
               ConnectivityGuard(child: child ?? const SizedBox.shrink()),
         );

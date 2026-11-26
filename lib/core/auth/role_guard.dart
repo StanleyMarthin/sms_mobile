@@ -1,3 +1,10 @@
+/*
+Tujuan: Membatasi widget berdasarkan permission backend, bukan nama role.
+Caller: Fitur mobile yang memakai guard widget.
+Dependensi: RBAC, SessionManager dan Flutter.
+Main Functions: RoleGuard, RoleGuardAny, PermGuard.
+Side Effects: Membaca session lokal.
+*/
 import 'package:flutter/material.dart';
 
 import '../di/injection.dart';
@@ -48,38 +55,6 @@ class RoleGuardAny extends StatelessWidget {
     final session = sl<SessionManager>();
     final hasAny = permissions.any((p) => hasPermission(session.role, p));
     return hasAny ? child : fallback;
-  }
-}
-
-/// Widget that conditionally renders child based on [UserRole] list.
-///
-/// Usage:
-/// ```dart
-/// RoleGuardByRole(
-///   allowedRoles: [UserRole.kd, UserRole.pm],
-///   child: CreateJobPlanButton(),
-/// )
-/// ```
-class RoleGuardByRole extends StatelessWidget {
-  final List<UserRole> allowedRoles;
-  final Widget child;
-  final Widget fallback;
-
-  const RoleGuardByRole({
-    super.key,
-    required this.allowedRoles,
-    required this.child,
-    this.fallback = const SizedBox.shrink(),
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final session = sl<SessionManager>();
-    final userRole = UserRole.fromSession(session);
-    if (userRole != null && allowedRoles.contains(userRole)) {
-      return child;
-    }
-    return fallback;
   }
 }
 

@@ -1,51 +1,51 @@
 /*
-Tujuan: Mengunci aturan role vs status approval Job Plan.
-Caller: flutter test.
+Tujuan: Mengunci eligibility approval dari grant dan aksi backend tanpa nama role.
+Caller: Flutter test runner.
 Dependensi: JobPlanApprovalGate.
-Main Functions: main().
+Main Functions: main.
 Side Effects: Tidak ada.
 */
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sm_system/features/job_plan/presentation/utils/job_plan_approval_gate.dart';
 
 void main() {
-  test('KP can review only KP pending plans', () {
-    expect(
-      JobPlanApprovalGate.canReview(accessBucket: 'KP', status: 'PENDING_KP'),
-      isTrue,
-    );
-    expect(
-      JobPlanApprovalGate.canReview(accessBucket: 'KP', status: 'PENDING_MP'),
-      isFalse,
-    );
-  });
-
-  test('global management can review only MP pending plans', () {
+  test('review requires both permission and server approve action', () {
     expect(
       JobPlanApprovalGate.canReview(
-        accessBucket: 'GLOBAL',
-        status: 'PENDING_MP',
+        permissionGranted: true,
+        availableActions: ['approve', 'reject'],
       ),
-      isTrue,
+      true,
     );
     expect(
       JobPlanApprovalGate.canReview(
-        accessBucket: 'GLOBAL',
-        status: 'PENDING_KP',
+        permissionGranted: false,
+        availableActions: ['approve'],
       ),
-      isFalse,
+      false,
+    );
+    expect(
+      JobPlanApprovalGate.canReview(
+        permissionGranted: true,
+        availableActions: [],
+      ),
+      false,
+    );
+    expect(
+      JobPlanApprovalGate.canReview(
+        permissionGranted: true,
+        availableActions: ['monitor'],
+      ),
+      false,
     );
   });
-
-  test('ADV can review only ADV pending plans', () {
+  test('unknown or missing actions fail closed', () {
     expect(
-      JobPlanApprovalGate.canReview(accessBucket: 'ADV', status: 'PENDING_ADV'),
-      isTrue,
-    );
-    expect(
-      JobPlanApprovalGate.canReview(accessBucket: 'ADV', status: 'PENDING_KP'),
-      isFalse,
+      JobPlanApprovalGate.canReview(
+        permissionGranted: true,
+        availableActions: ['APPROVE', 'unknown'],
+      ),
+      false,
     );
   });
 }

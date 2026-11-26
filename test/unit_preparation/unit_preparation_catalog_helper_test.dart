@@ -336,6 +336,7 @@ void main() {
           'position': null,
           'qtyNormal': 1.0,
           'isRestoration': false,
+          'isPanel': false,
         },
         {
           'id': null,
@@ -346,6 +347,7 @@ void main() {
           'position': null,
           'qtyNormal': null,
           'isRestoration': false,
+          'isPanel': false,
         },
       ]);
     },

@@ -41,6 +41,8 @@ abstract class ApiEndpoints {
   // ── Job Plans (sm_job_plan) ──────────────────────────────
   static String get jobPlans => '$_jobPlanBase/job-plans';
   static String get jobPlansV2 => '$_jobPlanBase/job-plans/v2';
+  static String get jobPlanInstructionHistory =>
+      '$jobPlansV2/instruction-history';
   static String jobPlanV2(String planId) => '$jobPlansV2/$planId';
   static String jobPlanV2Execution(String planId) =>
       '$_jobPlanBase/job-plans/v2/$planId/execution';
@@ -107,6 +109,8 @@ abstract class ApiEndpoints {
       '$_countdownBase/units/$unitId/catalog/$panelId/items';
   static String unitCatalogPanelMedia(String unitId, int panelId) =>
       '$_countdownBase/units/$unitId/catalog/$panelId/media';
+  static String masterPanels(String unitId) =>
+      '$_countdownBase/units/$unitId/master-panels';
   static String masterPanelTracking(String unitId) =>
       '$_countdownBase/units/$unitId/master-panels/tracking';
   static String masterPanelDetail(String unitId, int panelId) =>

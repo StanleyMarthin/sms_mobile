@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sm_system/core/network/api_client.dart';
 import 'package:sm_system/core/session/session_manager.dart';
 import 'package:sm_system/features/job_plan/data/datasources/remote_job_plan_datasource.dart';
+import 'package:sm_system/features/job_plan/data/repositories/job_plan_repository_impl.dart';
 
 class _MemoryStorage {
   final Map<String, String> values = {};
@@ -23,6 +24,30 @@ class _MemoryStorage {
   }
 
   Future<void> delete({required String key}) async => values.remove(key);
+}
+
+ResponseBody? _draftFixtureResponse(RequestOptions options) {
+  if (options.path.endsWith('/sm/job-plans') &&
+      (options.method == 'GET' &&
+              options.queryParameters['action'] == 'draft' ||
+          options.method == 'POST' &&
+              options.data is Map &&
+              [
+                'save_draft',
+                'delete_draft',
+              ].contains((options.data as Map)['action']))) {
+    return ResponseBody.fromString(
+      jsonEncode({
+        'success': true,
+        'data': {'items': <dynamic>[], 'sourceType': 'COUNTDOWN'},
+      }),
+      200,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+  return null;
 }
 
 class _CaptureAdapter implements HttpClientAdapter {
@@ -37,6 +62,8 @@ class _CaptureAdapter implements HttpClientAdapter {
   ) async {
     request = options;
     requests.add(options);
+    final draft = _draftFixtureResponse(options);
+    if (draft != null) return draft;
     final isApprovalMutation =
         options.method == 'PUT' && options.path.contains('/sm/job-plans/v2/');
     return ResponseBody.fromString(
@@ -48,7 +75,12 @@ class _CaptureAdapter implements HttpClientAdapter {
                 'version': 2,
                 'approvalState': 'DIVISION_REVIEW',
               }
-            : {'planId': 'plan-v2-1', 'coreId': 'core-1', 'version': 1},
+            : {
+                'planId': 'plan-v2-1',
+                'coreId': 'core-1',
+                'version': 1,
+                'approvalState': 'DRAFT',
+              },
       }),
       200,
       headers: {
@@ -71,6 +103,8 @@ class _RejectedSubmitCaptureAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options);
+    final draft = _draftFixtureResponse(options);
+    if (draft != null) return draft;
     return ResponseBody.fromString(
       jsonEncode({
         'success': true,
@@ -97,6 +131,8 @@ class _V2RejectedSubmitCaptureAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options);
+    final draft = _draftFixtureResponse(options);
+    if (draft != null) return draft;
     final payload = options.data is Map<String, dynamic>
         ? options.data as Map<String, dynamic>
         : <String, dynamic>{};
@@ -137,6 +173,7 @@ class _ApprovalQueueAdapter implements HttpClientAdapter {
         ? [
             {
               'planId': 'plan-v2-approval-1',
+              'urgent': true,
               'coreId': 'core-1',
               'carId': 'car-1',
               'unitName': 'JAGUAR XK120',
@@ -285,6 +322,45 @@ class _StaticApprovalQueueAdapter implements HttpClientAdapter {
 
 void main() {
   test(
+    'compatibility create carries supplemental marker only when requested',
+    () async {
+      for (final urgent in [false, true]) {
+        final adapter = _CaptureAdapter();
+        final session = SessionManager(storage: _MemoryStorage());
+        final source = RemoteJobPlanDataSource(
+          apiClient: ApiClient(
+            sessionManager: session,
+            dio: Dio()..httpClientAdapter = adapter,
+          ),
+          sessionManager: session,
+        );
+        await source.createPlan(
+          carId: 'car-1',
+          panelId: 7,
+          unitName: 'Unit',
+          panelName: 'Panel',
+          assignedDivision: '1',
+          assignedUserId: 'EMP-1',
+          assignedTo: 'Employee',
+          description: 'Repair',
+          targetHours: 1,
+          workDate: '2026-11-14',
+          startTime: '08:00',
+          finishTime: '09:00',
+          isOvertime: false,
+          note: '[Tambahan] Prioritas baru',
+          isUrgent: urgent,
+        );
+        final request = adapter.requests.singleWhere(
+          (r) => r.method == 'POST' && r.path.endsWith('/sm/job-plans'),
+        );
+        final item = ((request.data as Map)['items'] as List).single as Map;
+        expect(item['urgent'], urgent ? isTrue : isNull);
+      }
+    },
+  );
+
+  test(
     'createCountdownPlan posts Countdown-owned command to operational endpoint',
     () async {
       final adapter = _CaptureAdapter();
@@ -378,12 +454,17 @@ void main() {
         ],
       );
 
-      final createPayload = adapter.requests[0].data as Map<String, dynamic>;
-      final submitPayload = adapter.requests[1].data as Map<String, dynamic>;
+      final mutations = adapter.requests
+          .where(
+            (r) => r.path.contains('/sm/job-plans/v2') && r.method != 'GET',
+          )
+          .toList();
+      final createPayload = mutations[0].data as Map<String, dynamic>;
+      final submitPayload = mutations[1].data as Map<String, dynamic>;
       expect(createdIds, ['plan-v2-1']);
-      expect(adapter.requests, hasLength(2));
-      expect(adapter.requests[0].method, 'POST');
-      expect(adapter.requests[0].path.endsWith('/sm/job-plans/v2'), isTrue);
+      expect(mutations, hasLength(2));
+      expect(mutations[0].method, 'POST');
+      expect(mutations[0].path.endsWith('/sm/job-plans/v2'), isTrue);
       expect(createPayload['action'], isNull);
       expect(createPayload['userId'], 'KD-1');
       expect(createPayload['coreId'], 'core-1');
@@ -392,16 +473,16 @@ void main() {
       expect(createPayload['plannedWorkMinutes'], 99);
       expect(createPayload['jobDescription'], 'Repair');
       expect(createPayload['note'], 'Repair part');
-      expect(createPayload['commandId'], 'mobile-create-KD-1-draft-1');
-      expect(adapter.requests[1].method, 'PUT');
       expect(
-        adapter.requests[1].path.endsWith('/sm/job-plans/v2/plan-v2-1'),
-        isTrue,
+        createPayload['commandId'],
+        startsWith('mobile-create-KD-1-draft-1-'),
       );
+      expect(mutations[1].method, 'PUT');
+      expect(mutations[1].path.endsWith('/sm/job-plans/v2/plan-v2-1'), isTrue);
       expect(submitPayload['action'], 'submit');
       expect(submitPayload['userId'], 'KD-1');
       expect(submitPayload['expectedVersion'], 1);
-      expect(submitPayload['commandId'], 'mobile-submit-KD-1-draft-1');
+      expect(submitPayload['commandId'], 'mobile-submit-plan-v2-1-1');
     },
   );
 
@@ -450,10 +531,12 @@ void main() {
       );
 
       expect(ids, ['REJECTED-1']);
-      expect(adapter.requests, hasLength(1));
-      expect(adapter.requests.single.method, 'PUT');
-      expect(adapter.requests.single.path.endsWith('/sm/job-plans'), isTrue);
-      final payload = adapter.requests.single.data as Map<String, dynamic>;
+      final mutations = adapter.requests
+          .where((r) => r.method == 'PUT')
+          .toList();
+      expect(mutations, hasLength(1));
+      expect(mutations.single.path.endsWith('/sm/job-plans'), isTrue);
+      final payload = mutations.single.data as Map<String, dynamic>;
       expect(payload['action'], 'resubmit');
       expect(payload['userId'], 'KD-1');
       expect(payload['planId'], 'REJECTED-1');
@@ -513,23 +596,25 @@ void main() {
       );
 
       expect(ids, ['PLAN-V2-REJECTED']);
-      expect(adapter.requests, hasLength(2));
-      expect(adapter.requests.every((r) => r.method == 'PUT'), isTrue);
+      final mutations = adapter.requests
+          .where((r) => r.method == 'PUT')
+          .toList();
+      expect(mutations, hasLength(2));
       expect(
-        adapter.requests.every(
+        mutations.every(
           (r) => r.path.endsWith('/sm/job-plans/v2/PLAN-V2-REJECTED'),
         ),
         isTrue,
       );
 
-      final editPayload = adapter.requests[0].data as Map<String, dynamic>;
+      final editPayload = mutations[0].data as Map<String, dynamic>;
       expect(editPayload['action'], 'edit_draft');
       expect(editPayload['expectedVersion'], 7);
       expect(editPayload['plannedStartMinute'], 480);
       expect(editPayload['plannedWorkMinutes'], 60);
       expect(editPayload['jobDescription'], 'Cleaning revised');
 
-      final submitPayload = adapter.requests[1].data as Map<String, dynamic>;
+      final submitPayload = mutations[1].data as Map<String, dynamic>;
       expect(submitPayload['action'], 'submit');
       expect(submitPayload['expectedVersion'], 8);
     },
@@ -607,6 +692,17 @@ void main() {
     expect(plans.single['approvalState'], 'DIVISION_REVIEW');
     expect(plans.single['createdBy'], 'KD-1');
     expect(plans.single['version'], 2);
+    expect(plans.single['urgent'], isTrue);
+    final result = await JobPlanRepositoryImpl(dataSource: dataSource)
+        .getApprovalQueue(
+          unitId: 'car-1',
+          divisionId: '12',
+          taskDate: '2026-09-29',
+        );
+    result.fold(
+      (failure) => fail('$failure'),
+      (plans) => expect(plans.single.urgent, isTrue),
+    );
   });
 
   test(

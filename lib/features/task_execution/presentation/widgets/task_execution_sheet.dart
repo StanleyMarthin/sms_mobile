@@ -1,8 +1,8 @@
 /*
-Tujuan: Sheet update progress task mekanik dengan detail task, waktu kerja, progress kumulatif, dan dokumentasi.
+Tujuan: Form penyelesaian sesi dan konfirmasi jeda singkat dengan alasan.
 Caller: TaskListPage saat task mulai dikerjakan atau dilanjutkan dari draft.
 Dependensi: AppColors, TimeParser, InAppCameraPage, TaskDraft, TaskEntity, TaskExecutionLog, TaskExecutionFlowHelper.
-Main Functions: show, initState, _taskInfoCard, _showConfirmation, _doSubmit, _workedHoursBreakdown.
+Main Functions: show, initState, _pauseConfirmation, _taskInfoCard, _showConfirmation, _doSubmit.
 Side Effects: Membuka kamera, menyimpan draft lokal via callback, dan submit log eksekusi ke bloc.
 */
 import 'dart:io';
@@ -18,9 +18,11 @@ import '../../domain/entities/task_draft.dart';
 import '../../domain/entities/task_entity.dart';
 import '../../domain/entities/task_execution_log.dart';
 import '../utils/task_execution_flow_helper.dart';
+import '../utils/task_action_access.dart';
 
 class TaskExecutionSheet extends StatefulWidget {
   final TaskEntity task;
+  final String action;
   final TaskDraft? draft;
   final List<TaskEntity> otherTasks;
   final void Function(TaskExecutionLog log) onSubmit;
@@ -29,6 +31,7 @@ class TaskExecutionSheet extends StatefulWidget {
   const TaskExecutionSheet({
     super.key,
     required this.task,
+    this.action = 'finish',
     this.draft,
     this.otherTasks = const [],
     required this.onSubmit,
@@ -39,17 +42,27 @@ class TaskExecutionSheet extends StatefulWidget {
   static Future<void> show({
     required BuildContext context,
     required TaskEntity task,
+    String action = 'finish',
     TaskDraft? draft,
     List<TaskEntity> otherTasks = const [],
     required void Function(TaskExecutionLog log) onSubmit,
     void Function(TaskDraft draft)? onDraftSave,
   }) {
+    if (!canPerformTaskAction(action)) return Future.value();
+    if (action == 'hold') {
+      return showDialog<void>(
+        context: context,
+        builder: (_) =>
+            TaskExecutionSheet(task: task, action: action, onSubmit: onSubmit),
+      );
+    }
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => TaskExecutionSheet(
         task: task,
+        action: action,
         draft: draft,
         otherTasks: otherTasks,
         onSubmit: onSubmit,
@@ -65,12 +78,14 @@ class TaskExecutionSheet extends StatefulWidget {
 class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
   late TimeOfDay _startTime;
   late TimeOfDay _finishTime;
+  late DateTime _finishDateAnchor;
   late int _breakMinutes;
   double _progressPercent = 0;
   String _status = 'pending';
   bool _hasManualProgressOverride = false;
   bool _followSystemProgress = true;
 
+  final _pauseFormKey = GlobalKey<FormState>();
   final _notesController = TextEditingController();
   final _breakController = TextEditingController();
   final _progressController = TextEditingController(text: '0');
@@ -85,49 +100,44 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
   @override
   void initState() {
     super.initState();
-    final now = TimeOfDay.now();
+    _finishDateAnchor = DateTime.now();
+    final now = TimeOfDay.fromDateTime(_finishDateAnchor);
     _breakMinutes = 0;
     _breakOption = '0';
     _breakController.text = '0';
 
     final draft = widget.draft;
-    if (draft != null) {
-      final draftStart = _parseTimeFromIso(draft.startTime);
-      _startTime =
-          draftStart ?? _parseTimeFromIso(widget.task.startedAt) ?? now;
-      _finishTime = now;
-      _photoBeforePath = draft.photoBeforePath;
-      if (draft.photoProcessPath != null) {
-        _photoProcessPath = draft.photoProcessPath;
-      }
-      if (draft.photoAfterPath != null) {
-        _photoAfterPath = draft.photoAfterPath;
-      }
-      if (draft.notes != null) {
-        _notesController.text = draft.notes!;
-      }
-
-      if (draft.progressPercent != null) {
-        _hasManualProgressOverride = true;
-        _followSystemProgress = false;
-        _progressPercent = draft.progressPercent!.clamp(0.0, 100.0);
-      } else {
-        _progressPercent = _computeRealtimeProgressPercent();
-      }
-      _status = _progressPercent >= 100 ? 'done' : 'pending';
-    } else if (widget.task.isInProgress) {
-      _startTime = _parseTimeFromIso(widget.task.startedAt) ?? now;
-      _finishTime = now;
-      _progressPercent = _computeRealtimeProgressPercent();
-      _status = _progressPercent >= 100 ? 'done' : 'pending';
+    final sessionStart = widget.task.isV2
+        ? widget.task.activeSegmentStartedAt ?? widget.task.startedAt
+        : draft?.startTime ?? widget.task.startedAt;
+    _startTime = _isHeld ? now : _parseTimeFromIso(sessionStart) ?? now;
+    _finishTime = _isHeld || draft != null || widget.task.isInProgress
+        ? now
+        : TimeOfDay(hour: (now.hour + 1) % 24, minute: now.minute);
+    _photoBeforePath = draft?.photoBeforePath;
+    _photoProcessPath = draft?.photoProcessPath;
+    _photoAfterPath = draft?.photoAfterPath;
+    _notesController.text = draft?.notes ?? widget.task.executionNote ?? '';
+    final manualProgress =
+        draft?.progressPercent ?? widget.task.submittedProgressPercent;
+    if (manualProgress != null) {
+      _hasManualProgressOverride = true;
+      _followSystemProgress = false;
+      _progressPercent = manualProgress.clamp(_minimumProgress, 100.0);
     } else {
-      _startTime = now;
-      _finishTime = TimeOfDay(hour: (now.hour + 1) % 24, minute: now.minute);
-      _progressPercent = 0;
-      _status = 'pending';
+      _progressPercent = _computeRealtimeProgressPercent();
     }
-
-    _progressController.text = _progressPercent.toInt().toString();
+    _status = widget.task.isV2
+        ? 'on_progress'
+        : (_progressPercent >= 100 ? 'done' : 'pending');
+    if (widget.action == 'hold') {
+      _progressPercent = _minimumProgress;
+      _notesController.clear();
+      _photoBeforePath = null;
+      _photoProcessPath = null;
+      _photoAfterPath = null;
+    }
+    _progressController.text = _formatPercent(_progressPercent);
   }
 
   @override
@@ -139,16 +149,45 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
   }
 
   TimeOfDay? _parseTimeFromIso(String? iso) {
-    if (iso == null) return null;
-    try {
-      final dt = DateTime.parse(iso);
-      return TimeOfDay(hour: dt.hour, minute: dt.minute);
-    } catch (_) {
-      return null;
-    }
+    final clock = TimeParser.normalizeClock(iso);
+    return clock == null ? null : TimeParser.parseTimeOfDay(clock);
   }
 
+  double get _minimumProgress => widget.task.submittedProgressPercent ?? 0;
+
+  bool get _isHeld =>
+      widget.task.isV2 && widget.task.executionState?.toUpperCase() == 'HOLD';
+
+  bool get _allowsOvernight => widget.task.isV2 && widget.task.isOvertime;
+
+  DateTime get _sessionStartAt =>
+      (widget.task.isV2
+          ? DateTime.tryParse(
+              widget.task.activeSegmentStartedAt ?? widget.task.startedAt ?? '',
+            )?.toLocal()
+          : null) ??
+      TaskExecutionFlowHelper.buildTaskDateTime(
+        taskDate: widget.task.taskDate,
+        time: _startTime,
+      );
+
+  DateTime get _selectedFinishAt =>
+      TaskExecutionFlowHelper.buildSessionFinishDateTime(
+        startedAt: _sessionStartAt,
+        finishTime: _finishTime,
+        allowOvernight: _allowsOvernight,
+        referenceTime: _allowsOvernight ? _finishDateAnchor : null,
+      );
+
+  String _formatPercent(double value) => value == value.truncateToDouble()
+      ? value.toInt().toString()
+      : value.toString();
+
   TimeOfDay _nextValidFinishTime(TimeOfDay startTime, TimeOfDay candidate) {
+    if (_allowsOvernight) {
+      _finishDateAnchor = DateTime.now();
+      return candidate;
+    }
     final startMinutes = startTime.hour * 60 + startTime.minute;
     final candidateMinutes = candidate.hour * 60 + candidate.minute;
     if (candidateMinutes > startMinutes) {
@@ -174,10 +213,13 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
   }
 
   double _computeCurrentSessionHours() {
+    if (_isHeld) return 0;
     return TaskExecutionFlowHelper.computeSessionHours(
       startTime: _startTime,
       finishTime: _finishTime,
       breakDurationMinutes: _breakMinutes,
+      startedAt: _allowsOvernight ? _sessionStartAt : null,
+      finishedAt: _allowsOvernight ? _selectedFinishAt : null,
     );
   }
 
@@ -192,12 +234,29 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
   void _refreshProgressFromRealtime() {
     if (_hasManualProgressOverride) return;
     final realtimeProgress = _computeRealtimeProgressPercent();
-    _progressPercent = realtimeProgress;
-    _status = realtimeProgress >= 100 ? 'done' : 'pending';
-    _progressController.text = realtimeProgress.toInt().toString();
+    _progressPercent = realtimeProgress.clamp(_minimumProgress, 100.0);
+    if (!widget.task.isV2) {
+      _status = _progressPercent >= 100 ? 'done' : 'pending';
+    }
+    _progressController.text = _formatPercent(_progressPercent);
   }
 
   TaskExecutionWorkedHoursBreakdown _workedHoursBreakdown() {
+    if (_isHeld) {
+      return TaskExecutionWorkedHoursBreakdown(
+        normalHours: 0,
+        overtimeHours: 0,
+        totalWorkedHours: 0,
+      );
+    }
+    if (_allowsOvernight) {
+      final hours = _computeCurrentSessionHours();
+      return TaskExecutionWorkedHoursBreakdown(
+        normalHours: 0,
+        overtimeHours: hours,
+        totalWorkedHours: hours,
+      );
+    }
     return TaskExecutionFlowHelper.splitWorkedHours(
       taskDate: widget.task.taskDate,
       startTime: _startTime,
@@ -272,17 +331,16 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
           ),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text('Batal'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text('Batal')),
           FilledButton(
             onPressed: () {
               Navigator.pop(ctx, int.tryParse(controller.text.trim()) ?? 0);
             },
             style: FilledButton.styleFrom(
               backgroundColor: AppColors.gold,
-              foregroundColor: AppColors.background,
+              foregroundColor: AppColors.isLight
+                  ? AppColors.textPrimary
+                  : AppColors.background,
             ),
             child: Text('Simpan'),
           ),
@@ -298,13 +356,7 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
     if (onDraftSave == null) return;
 
     final now = DateTime.now();
-    final startDt = DateTime(
-      now.year,
-      now.month,
-      now.day,
-      _startTime.hour,
-      _startTime.minute,
-    );
+    final startDt = _sessionStartAt;
 
     onDraftSave(
       TaskDraft(
@@ -328,6 +380,7 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.action == 'hold') return _pauseConfirmation();
     return DraggableScrollableSheet(
       initialChildSize: 0.92,
       minChildSize: 0.5,
@@ -341,7 +394,14 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
           ),
           child: ListView(
             controller: scrollController,
-            padding: EdgeInsets.fromLTRB(20, 8, 20, 32),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              8,
+              20,
+              32 +
+                  MediaQuery.viewInsetsOf(context).bottom +
+                  MediaQuery.paddingOf(context).bottom,
+            ),
             children: [
               _dragHandle(),
               SizedBox(height: 8),
@@ -367,15 +427,25 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
               SizedBox(height: 24),
 
               // Section 4: Dokumentasi
-              _sectionLabel('Dokumentasi', Icons.camera_alt_outlined),
-              SizedBox(height: 4),
-              Text(
-                'Foto progress dipakai saat onprogres. Foto after dipakai saat done.',
-                style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-              ),
-              SizedBox(height: 10),
-              _photoRow(),
-              SizedBox(height: 24),
+              if (widget.action != 'hold') ...[
+                _sectionLabel('Dokumentasi', Icons.camera_alt_outlined),
+                SizedBox(height: 4),
+                Text(
+                  widget.task.isTechnical
+                      ? 'Dokumentasi wajib untuk pekerjaan teknis. Foto hasil wajib pada progres 100%.'
+                      : 'Dokumentasi opsional untuk pekerjaan nonteknis.',
+                  style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+                ),
+                SizedBox(height: 10),
+                _photoRow(),
+                if (widget.task.photosProcess.isNotEmpty ||
+                    widget.task.photosAfter.isNotEmpty)
+                  Text(
+                    'Dokumentasi sebelumnya tersimpan dan dapat digunakan.',
+                    style: TextStyle(color: AppColors.textSecondary),
+                  ),
+                SizedBox(height: 24),
+              ],
 
               // Section 5: Catatan
               _sectionLabel('Catatan', Icons.note_alt_outlined),
@@ -422,7 +492,7 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
         SizedBox(width: 10),
         Expanded(
           child: Text(
-            'Selesaikan',
+            widget.action == 'hold' ? 'Jeda Pekerjaan' : 'Selesaikan',
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.w700,
@@ -432,9 +502,10 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
         ),
         IconButton(
           onPressed: () => Navigator.of(context).pop(),
+          tooltip: 'Tutup',
           icon: Icon(Icons.close, color: AppColors.textMuted, size: 22),
           padding: EdgeInsets.zero,
-          constraints: BoxConstraints(),
+          constraints: BoxConstraints(minWidth: 48, minHeight: 48),
         ),
       ],
     );
@@ -445,12 +516,14 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
       children: [
         Icon(icon, size: 16, color: AppColors.gold),
         SizedBox(width: 8),
-        Text(
-          text,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: AppColors.textPrimary,
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textPrimary,
+            ),
           ),
         ),
       ],
@@ -531,23 +604,52 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
   // ─────────────────────────────────────────────────────
 
   Widget _timeAndBreakRow() {
+    if (_isHeld) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _executionHistory(),
+          const SizedBox(height: 14),
+          Text(
+            'Sesi sedang dijeda. Menutup sesi tidak menambah waktu kerja.',
+            style: TextStyle(color: AppColors.textPrimary),
+          ),
+        ],
+      );
+    }
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (widget.task.isV2) ...[_executionHistory(), SizedBox(height: 14)],
         Row(
           children: [
             Expanded(
-              child: ClockTimeInput(
-                labelText: 'Jam Mulai',
-                initialTime: _startTime,
-                onChanged: (t) {
-                  setState(() {
-                    _startTime = t;
-                    _finishTime = _nextValidFinishTime(_startTime, _finishTime);
-                    _refreshProgressFromRealtime();
-                  });
-                },
-                onTapIcon: () => _pickTime(isStart: true),
-              ),
+              child: widget.task.isV2
+                  ? _infoTile(
+                      icon: Icons.schedule,
+                      title: 'Mulai sesi aktif',
+                      value:
+                          TimeParser.normalizeClock(
+                            widget.task.activeSegmentStartedAt ??
+                                widget.task.startedAt,
+                          ) ??
+                          '-',
+                    )
+                  : ClockTimeInput(
+                      labelText: 'Jam Mulai',
+                      initialTime: _startTime,
+                      onChanged: (t) {
+                        setState(() {
+                          _startTime = t;
+                          _finishTime = _nextValidFinishTime(
+                            _startTime,
+                            _finishTime,
+                          );
+                          _refreshProgressFromRealtime();
+                        });
+                      },
+                      onTapIcon: () => _pickTime(isStart: true),
+                    ),
             ),
             SizedBox(width: 10),
             Expanded(
@@ -571,9 +673,36 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
     );
   }
 
+  Widget _executionHistory() {
+    final startedAt = widget.task.startedAt;
+    final firstDate = startedAt?.split('T').first ?? '-';
+    final firstClock = TimeParser.normalizeClock(startedAt) ?? '-';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _infoTile(
+          icon: Icons.history,
+          title: 'Mulai aktual',
+          value: '$firstDate $firstClock',
+        ),
+        for (final (index, segment) in widget.task.executionSegments.indexed)
+          Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Sesi ${index + 1}: ${TimeParser.normalizeClock(segment.startedAt) ?? '-'} - '
+              '${TimeParser.normalizeClock(segment.finishedAt) ?? 'berjalan'}, '
+              '${segment.workedMinutes} menit'
+              '${segment.closeReason == 'HOLD' ? ' (jeda)' : ''}',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _breakRowFull() {
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: EdgeInsets.symmetric(horizontal: 14, vertical: 14),
       decoration: BoxDecoration(
         color: AppColors.surfaceInput,
         borderRadius: BorderRadius.circular(10),
@@ -591,31 +720,27 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
         ],
         child: Row(
           children: [
-            Icon(
-              Icons.coffee_outlined,
-              size: 16,
-              color: AppColors.textMuted,
-            ),
+            Icon(Icons.coffee_outlined, size: 16, color: AppColors.textMuted),
             SizedBox(width: 10),
-            Text(
-              'Istirahat',
-              style: TextStyle(fontSize: 13, color: AppColors.textMuted),
+            Expanded(
+              child: Text(
+                'Istirahat',
+                style: TextStyle(fontSize: 13, color: AppColors.textMuted),
+              ),
             ),
-            Spacer(),
-            Text(
-              _breakLabel,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textPrimary,
+            Flexible(
+              child: Text(
+                _breakLabel,
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textPrimary,
+                ),
               ),
             ),
             SizedBox(width: 6),
-            Icon(
-              Icons.expand_more_rounded,
-              size: 18,
-              color: AppColors.gold,
-            ),
+            Icon(Icons.expand_more_rounded, size: 18, color: AppColors.gold),
           ],
         ),
       ),
@@ -678,7 +803,9 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               _progressModeChip(
                 label: 'Otomatis',
@@ -691,7 +818,6 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
                   });
                 },
               ),
-              const SizedBox(width: 8),
               _progressModeChip(
                 label: 'Isi Manual',
                 active: !_followSystemProgress,
@@ -707,11 +833,13 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
           const SizedBox(height: 10),
           Row(
             children: [
-              Text(
-                'Persentase selesai',
-                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+              Expanded(
+                child: Text(
+                  'Persentase selesai',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                ),
               ),
-              Spacer(),
+              SizedBox(width: 8),
               _compactProgressInput(),
             ],
           ),
@@ -719,11 +847,15 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
           ClipRRect(
             borderRadius: BorderRadius.circular(3),
             child: LinearProgressIndicator(
-              value: _progressPercent / 100,
+              value: _progressPercent.clamp(0.0, 100.0) / 100,
               minHeight: 6,
               backgroundColor: AppColors.border,
               valueColor: AlwaysStoppedAnimation<Color>(
-                _progressPercent >= 100 ? AppColors.statusDone : AppColors.gold,
+                _progressPercent >= 100
+                    ? AppColors.statusDone
+                    : AppColors.isLight
+                    ? AppColors.textPrimary
+                    : AppColors.gold,
               ),
             ),
           ),
@@ -737,6 +869,14 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
               _statusChip('done', 'Selesai'),
             ],
           ),
+          if (_minimumProgress > 0) ...[
+            SizedBox(height: 10),
+            Text(
+              'Progres tercatat ${_formatPercent(_minimumProgress)}%. '
+              'Koreksi penurunan oleh KD atau atasan melalui Monitoring dengan catatan.',
+              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+            ),
+          ],
         ],
       ),
     );
@@ -748,14 +888,15 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         SizedBox(
-          width: 52,
+          width: 72,
           child: TextField(
+            key: const Key('execution-progress'),
             controller: _progressController,
-            keyboardType: TextInputType.number,
+            keyboardType: TextInputType.numberWithOptions(decimal: true),
             textAlign: TextAlign.center,
             inputFormatters: [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(3),
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+              LengthLimitingTextInputFormatter(6),
             ],
             style: TextStyle(
               fontSize: 16,
@@ -764,10 +905,7 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
             ),
             decoration: InputDecoration(
               isDense: true,
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: 6,
-                vertical: 8,
-              ),
+              contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 14),
               filled: true,
               fillColor: AppColors.background,
               border: OutlineInputBorder(
@@ -784,25 +922,24 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
               ),
             ),
             onChanged: (v) {
-              final parsed = int.tryParse(v) ?? 0;
+              final parsed = double.tryParse(v.replaceAll(',', '.')) ?? 0;
               setState(() {
                 _followSystemProgress = false;
                 _hasManualProgressOverride = true;
-                _progressPercent = parsed.clamp(0, 100).toDouble();
-                if (_progressPercent >= 100) {
-                  _status = 'done';
-                } else if (_status == 'done') {
-                  _status = 'pending';
+                _progressPercent = parsed;
+                if (!widget.task.isV2) {
+                  if (_progressPercent >= 100) {
+                    _status = 'done';
+                  } else if (_status == 'done') {
+                    _status = 'pending';
+                  }
                 }
               });
             },
           ),
         ),
         SizedBox(width: 4),
-        Text(
-          '%',
-          style: TextStyle(fontSize: 13, color: AppColors.textMuted),
-        ),
+        Text('%', style: TextStyle(fontSize: 13, color: AppColors.textMuted)),
       ],
     );
   }
@@ -816,9 +953,7 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
     if (isActive) {
       switch (value) {
         case 'pending':
-          bgColor = AppColors.isLight
-              ? Color(0xFFECEFF4)
-              : Color(0xFF1A1A2E);
+          bgColor = AppColors.isLight ? Color(0xFFECEFF4) : Color(0xFF1A1A2E);
           borderColor = AppColors.isLight
               ? Color(0xFFB9C2D0)
               : Color(0xFF3A3A5C);
@@ -827,18 +962,14 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
               : AppColors.textSecondary;
           break;
         case 'on_progress':
-          bgColor = AppColors.isLight
-              ? Color(0xFFFFF3E6)
-              : Color(0xFF2A1F00);
+          bgColor = AppColors.isLight ? Color(0xFFFFF3E6) : Color(0xFF2A1F00);
           borderColor = AppColors.isLight
               ? Color(0xFFF5C79B)
               : Color(0xFF7A5C00);
           textColor = AppColors.gold;
           break;
         case 'done':
-          bgColor = AppColors.isLight
-              ? Color(0xFFE7F2EA)
-              : Color(0xFF0F2A0F);
+          bgColor = AppColors.isLight ? Color(0xFFE7F2EA) : Color(0xFF0F2A0F);
           borderColor = AppColors.isLight
               ? Color(0xFFA8D3B6)
               : Color(0xFF1F5C1F);
@@ -857,7 +988,9 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
             if (value == 'done' && _progressPercent < 100) {
               _progressPercent = 100;
               _progressController.text = '100';
-            } else if (value == 'pending' && _progressPercent >= 100) {
+            } else if (!widget.task.isV2 &&
+                value == 'pending' &&
+                _progressPercent >= 100) {
               _progressPercent = 99;
               _progressController.text = '99';
             }
@@ -889,38 +1022,24 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
     required String label,
     required bool active,
     required VoidCallback onTap,
-  }) => GestureDetector(
-    onTap: onTap,
-    child: AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: active
-            ? AppColors.gold.withValues(alpha: 0.15)
-            : AppColors.background,
+  }) => TextButton.icon(
+    onPressed: onTap,
+    icon: Icon(
+      label == 'Otomatis' ? Icons.calculate_outlined : Icons.edit_outlined,
+      size: 16,
+    ),
+    label: Text(label),
+    style: TextButton.styleFrom(
+      minimumSize: Size(44, 48),
+      padding: EdgeInsets.symmetric(horizontal: 10),
+      backgroundColor: active
+          ? AppColors.gold.withValues(alpha: 0.15)
+          : AppColors.background,
+      foregroundColor: active ? AppColors.textPrimary : AppColors.textMuted,
+      textStyle: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: active ? AppColors.gold : AppColors.border,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            active ? Icons.auto_awesome : Icons.edit_outlined,
-            size: 13,
-            color: active ? AppColors.gold : AppColors.textMuted,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: active ? AppColors.gold : AppColors.textMuted,
-            ),
-          ),
-        ],
+        side: BorderSide(color: active ? AppColors.gold : AppColors.border),
       ),
     ),
   );
@@ -994,12 +1113,13 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
 
   Widget _notesField() {
     return TextFormField(
+      key: const Key('execution-notes'),
       controller: _notesController,
       maxLines: 3,
       style: TextStyle(fontSize: 14, color: AppColors.textPrimary),
       decoration: InputDecoration(
         hintText: 'Tulis catatan harian (opsional)...',
-        hintStyle: TextStyle(color: AppColors.textDisabled),
+        hintStyle: TextStyle(color: AppColors.textMuted),
         filled: true,
         fillColor: AppColors.surfaceInput,
         border: OutlineInputBorder(
@@ -1023,34 +1143,67 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
   // VALIDATION + SUBMIT
   // ─────────────────────────────────────────────────────
 
-  String? _validate() {
-    final startMin = _startTime.hour * 60 + _startTime.minute;
-    final finishMin = _finishTime.hour * 60 + _finishTime.minute;
-    final hasProcessPhoto =
-        _photoProcessPath != null && _photoProcessPath!.isNotEmpty;
-    final hasAfterPhoto =
-        _photoAfterPath != null && _photoAfterPath!.isNotEmpty;
-    final isDone = _progressPercent >= 100 || _status == 'done';
+  String? _validate({required String v2Action}) {
+    if (v2Action == 'finish' &&
+        {'pending', 'cancel'}.contains(_status) &&
+        _notesController.text.trim().isEmpty) {
+      return 'Isi alasan Pending/Cancel.';
+    }
+    final enteredProgress = double.tryParse(
+      _progressController.text.replaceAll(',', '.'),
+    );
+    if (enteredProgress == null ||
+        !enteredProgress.isFinite ||
+        enteredProgress < 0 ||
+        enteredProgress > 100) {
+      return 'Isi progres antara 0 dan 100%.';
+    }
+    if (enteredProgress < _minimumProgress) {
+      return 'Progres tidak boleh turun dari ${_formatPercent(_minimumProgress)}%. '
+          'Koreksi oleh KD atau atasan melalui Monitoring dengan catatan.';
+    }
+    if (_isHeld) return _documentationError(v2Action);
+    final startAt = _sessionStartAt;
+    final finishAt = _selectedFinishAt;
 
-    if (finishMin <= startMin) {
+    if (!finishAt.isAfter(startAt)) {
       return 'Finish time harus lebih dari start time';
     }
 
-    for (final other in widget.otherTasks) {
-      final otherStart = TimeParser.parseTimeOfDay(other.startTime);
-      final otherFinish = TimeParser.parseTimeOfDay(other.targetFinishTime);
-      if (otherStart == null || otherFinish == null) continue;
-      final os = otherStart.hour * 60 + otherStart.minute;
-      final of = otherFinish.hour * 60 + otherFinish.minute;
-      if (startMin < of && finishMin > os) {
-        final label = other.jobDescription.isNotEmpty
-            ? other.jobDescription
-            : other.jobName;
-        return 'Jam kerja bentrok dengan "$label" '
-            '(${other.startTime} - ${other.targetFinishTime}). '
-            'Pilih jam yang tidak tumpang tindih.';
+    if (!_allowsOvernight) {
+      final startMin = _startTime.hour * 60 + _startTime.minute;
+      final finishMin = _finishTime.hour * 60 + _finishTime.minute;
+      for (final other in widget.otherTasks) {
+        final otherStart = TimeParser.parseTimeOfDay(other.startTime);
+        final otherFinish = TimeParser.parseTimeOfDay(other.targetFinishTime);
+        if (otherStart == null || otherFinish == null) continue;
+        final os = otherStart.hour * 60 + otherStart.minute;
+        final of = otherFinish.hour * 60 + otherFinish.minute;
+        if (startMin < of && finishMin > os) {
+          final label = other.jobDescription.isNotEmpty
+              ? other.jobDescription
+              : other.jobName;
+          return 'Jam kerja bentrok dengan "$label" '
+              '(${other.startTime} - ${other.targetFinishTime}). '
+              'Pilih jam yang tidak tumpang tindih.';
+        }
       }
     }
+
+    return _documentationError(v2Action);
+  }
+
+  String? _documentationError(String action) {
+    if (action == 'hold' || !widget.task.isTechnical) return null;
+    // The server classifies short attempts before applying photo requirements.
+    if (widget.task.isV2 && action == 'finish') return null;
+    final hasProcessPhoto =
+        (_photoProcessPath?.isNotEmpty ?? false) ||
+        widget.task.photosProcess.isNotEmpty;
+    final hasAfterPhoto =
+        (_photoAfterPath?.isNotEmpty ?? false) ||
+        widget.task.photosAfter.isNotEmpty;
+    final isDone = _progressPercent >= 100 || _status == 'done';
 
     if (isDone && !hasAfterPhoto) {
       return 'Foto After belum diambil. Wajib diisi saat status selesai.';
@@ -1063,48 +1216,129 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
     return null;
   }
 
-  Widget _submitButton() {
-    final isDone = _status == 'done';
-    return SizedBox(
-      width: double.infinity,
-      child: FilledButton.icon(
-        onPressed: _isSubmitting ? null : _showConfirmation,
-        icon: _isSubmitting
-            ? SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: AppColors.background,
+  Widget _pauseConfirmation() {
+    return AlertDialog(
+      backgroundColor: AppColors.surfaceCard,
+      title: Text(
+        'Jeda pekerjaan?',
+        style: TextStyle(color: AppColors.textPrimary),
+      ),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _pauseFormKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Pekerjaan dapat dilanjutkan kembali.',
+                style: TextStyle(color: AppColors.textSecondary),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                key: const Key('pause-reason'),
+                controller: _notesController,
+                minLines: 2,
+                maxLines: 3,
+                style: TextStyle(color: AppColors.textPrimary),
+                decoration: InputDecoration(
+                  labelText: 'Alasan jeda',
+                  filled: true,
+                  fillColor: AppColors.surfaceInput,
+                  border: const OutlineInputBorder(),
                 ),
-              )
-            : Icon(Icons.send, size: 20),
-        label: Text(
-          _isSubmitting
-              ? 'Mengirim...'
-              : (isDone ? 'Submit Selesai' : 'Simpan & Lanjut Besok'),
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-        ),
-        style: FilledButton.styleFrom(
-          backgroundColor: isDone ? AppColors.statusDone : AppColors.gold,
-          foregroundColor: AppColors.background,
-          padding: EdgeInsets.symmetric(vertical: 14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+                validator: (value) => value?.trim().isNotEmpty == true
+                    ? null
+                    : 'Isi alasan jeda.',
+              ),
+            ],
           ),
         ),
       ),
+      actions: [
+        TextButton(
+          onPressed: _isSubmitting ? null : () => Navigator.of(context).pop(),
+          style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          key: const Key('execution-confirm'),
+          onPressed: _isSubmitting
+              ? null
+              : () {
+                  if (_pauseFormKey.currentState!.validate()) {
+                    _doSubmit(v2Action: 'hold');
+                  }
+                },
+          style: FilledButton.styleFrom(
+            backgroundColor: AppColors.gold,
+            foregroundColor: AppColors.isLight
+                ? AppColors.textPrimary
+                : AppColors.background,
+            minimumSize: const Size(64, 48),
+          ),
+          child: const Text('Jeda'),
+        ),
+      ],
+    );
+  }
+
+  Widget _submitButton() {
+    final isDone = _status == 'done';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FilledButton.icon(
+          key: Key('execution-${widget.action}'),
+          onPressed: _isSubmitting
+              ? null
+              : () => _showConfirmation(v2Action: widget.action),
+          icon: _isSubmitting
+              ? SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppColors.background,
+                  ),
+                )
+              : Icon(Icons.send, size: 20),
+          label: Text(
+            _isSubmitting
+                ? 'Mengirim...'
+                : widget.task.isV2
+                ? (widget.action == 'hold' ? 'Jeda' : 'Selesaikan')
+                : (isDone ? 'Submit Selesai' : 'Simpan & Lanjut Besok'),
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          ),
+          style: FilledButton.styleFrom(
+            backgroundColor: isDone ? AppColors.statusDone : AppColors.gold,
+            foregroundColor: AppColors.isLight
+                ? AppColors.textPrimary
+                : AppColors.background,
+            padding: EdgeInsets.symmetric(vertical: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
   /// Show confirmation dialog before actually submitting.
-  void _showConfirmation() {
-    final error = _validate();
+  void _showConfirmation({String v2Action = 'finish'}) {
+    final error = _validate(v2Action: v2Action);
     if (error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(error),
-          backgroundColor: AppColors.statusLocked.withValues(alpha: 0.9),
+          content: Text(error, style: TextStyle(color: Colors.white)),
+          backgroundColor: AppColors.isLight
+              ? AppColors.statusLocked
+              : Color.alphaBlend(
+                  Colors.black.withValues(alpha: 0.2),
+                  AppColors.statusLocked,
+                ),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -1113,13 +1347,18 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
 
     final startStr =
         '${_startTime.hour.toString().padLeft(2, '0')}:${_startTime.minute.toString().padLeft(2, '0')}';
+    final finishDate = _selectedFinishAt.toIso8601String().split('T').first;
+    final startDate = _sessionStartAt.toIso8601String().split('T').first;
     final finishStr =
-        '${_finishTime.hour.toString().padLeft(2, '0')}:${_finishTime.minute.toString().padLeft(2, '0')}';
+        '${_finishTime.hour.toString().padLeft(2, '0')}:${_finishTime.minute.toString().padLeft(2, '0')}'
+        '${finishDate == startDate ? '' : ' ($finishDate)'}';
     final breakdown = _workedHoursBreakdown();
-    final effectiveStatus = TaskExecutionFlowHelper.resolveSubmitStatus(
-      selectedStatus: _status,
-      progressPercent: _progressPercent,
-    );
+    final effectiveStatus = widget.task.isV2
+        ? _status
+        : TaskExecutionFlowHelper.resolveSubmitStatus(
+            selectedStatus: _status,
+            progressPercent: _progressPercent,
+          );
 
     showDialog(
       context: context,
@@ -1130,92 +1369,110 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
           side: BorderSide(color: AppColors.border),
         ),
         title: Text(
-          'Konfirmasi Submit',
+          widget.task.isV2
+              ? (v2Action == 'hold'
+                    ? 'Jeda pekerjaan?'
+                    : 'Selesaikan sesi kerja?')
+              : 'Konfirmasi Submit',
           style: TextStyle(
             color: AppColors.textPrimary,
             fontSize: 16,
             fontWeight: FontWeight.w600,
           ),
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Waktu: $startStr — $finishStr',
-              style: TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 13,
-              ),
-            ),
-            if (_breakMinutes > 0)
-              Text(
-                'Break: $_breakMinutes menit',
-                style: TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 13,
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (widget.task.isV2) ...[
+                Text(
+                  v2Action == 'hold'
+                      ? 'Sesi dijeda dan dapat dilanjutkan kembali.'
+                      : 'Sesi kerja ditutup dengan progres yang diisi.',
+                  style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
                 ),
+                SizedBox(height: 12),
+              ],
+              Text(
+                _isHeld
+                    ? 'Tambahan waktu kerja: 0 menit'
+                    : 'Waktu: $startStr - $finishStr',
+                style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
               ),
-            Text(
-              'Progress: ${_progressPercent.toInt()}%  •  Status: ${_statusLabel(effectiveStatus)}',
-              style: TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 13,
+              if (_breakMinutes > 0)
+                Text(
+                  'Break: $_breakMinutes menit',
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 13,
+                  ),
+                ),
+              Text(
+                widget.task.isV2
+                    ? 'Progres: ${_formatPercent(_progressPercent)}%'
+                    : 'Progress: ${_formatPercent(_progressPercent)}%  •  Status: ${_statusLabel(effectiveStatus)}',
+                style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
               ),
-            ),
-            Text(
-              'Jam kerja: ${breakdown.totalWorkedHours.toStringAsFixed(2)}j  •  Normal ${breakdown.normalHours.toStringAsFixed(2)}j  •  OT ${breakdown.overtimeHours.toStringAsFixed(2)}j',
-              style: TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 13,
+              Text(
+                'Jam kerja: ${breakdown.totalWorkedHours.toStringAsFixed(2)}j  •  Normal ${breakdown.normalHours.toStringAsFixed(2)}j  •  OT ${breakdown.overtimeHours.toStringAsFixed(2)}j',
+                style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
               ),
-            ),
-            SizedBox(height: 12),
-            Text(
-              'Yakin data sudah benar?',
-              style: TextStyle(color: AppColors.textPrimary, fontSize: 14),
-            ),
-          ],
+              SizedBox(height: 12),
+              Text(
+                'Yakin data sudah benar?',
+                style: TextStyle(color: AppColors.textPrimary, fontSize: 14),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: Text(
-              'Batal',
-              style: TextStyle(color: AppColors.textMuted),
-            ),
+            child: Text('Batal', style: TextStyle(color: AppColors.textMuted)),
           ),
           FilledButton(
+            key: const Key('execution-confirm'),
             onPressed: () {
               Navigator.of(ctx).pop();
-              _doSubmit();
+              _doSubmit(v2Action: v2Action);
             },
             style: FilledButton.styleFrom(
               backgroundColor: AppColors.gold,
-              foregroundColor: AppColors.background,
+              foregroundColor: AppColors.isLight
+                  ? AppColors.textPrimary
+                  : AppColors.background,
             ),
-            child: Text('Submit'),
+            child: Text(
+              widget.task.isV2
+                  ? (v2Action == 'hold' ? 'Jeda' : 'Selesaikan')
+                  : 'Submit',
+            ),
           ),
         ],
       ),
     );
   }
 
-  void _doSubmit() {
+  void _doSubmit({String v2Action = 'finish'}) {
+    if (!canPerformTaskAction(v2Action) ||
+        (const {'pending', 'cancel'}.contains(_status) &&
+            !canPerformTaskAction('cancel'))) {
+      return;
+    }
+    if (_isSubmitting) return;
     setState(() => _isSubmitting = true);
 
-    final effectiveStatus = TaskExecutionFlowHelper.resolveSubmitStatus(
-      selectedStatus: _status,
-      progressPercent: _progressPercent,
-    );
-    final startDt = TaskExecutionFlowHelper.buildTaskDateTime(
-      taskDate: widget.task.taskDate,
-      time: _startTime,
-    );
-    final finishDt = TaskExecutionFlowHelper.buildTaskDateTime(
-      taskDate: widget.task.taskDate,
-      time: _finishTime,
-    );
+    final effectiveStatus = widget.task.isV2
+        ? _status
+        : TaskExecutionFlowHelper.resolveSubmitStatus(
+            selectedStatus: _status,
+            progressPercent: _progressPercent,
+          );
+    final startDt = _sessionStartAt;
+    final finishDt = _isHeld || v2Action == 'hold'
+        ? DateTime.now()
+        : _selectedFinishAt;
 
     final log = TaskExecutionLog(
       plandailyId: widget.task.plandailyId,
@@ -1224,6 +1481,8 @@ class _TaskExecutionSheetState extends State<TaskExecutionSheet> {
       breakDurationMinutes: _breakMinutes,
       progressPercent: _progressPercent,
       status: effectiveStatus,
+      isV2: widget.task.isV2,
+      v2Action: widget.task.isV2 ? v2Action : null,
       photoBefore: _photoBeforePath,
       photoProcess: _photoProcessPath,
       photoAfter: _photoAfterPath,

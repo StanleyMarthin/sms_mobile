@@ -22,6 +22,51 @@ class _MemoryStorage {
 
 void main() {
   test(
+    'role or bucket never grants supplemental or monitoring without permission',
+    () async {
+      for (final bucket in ['KD', 'KP', 'ADV', 'GLOBAL']) {
+        final session = await _session([], accessBucket: bucket);
+        expect(
+          JobPlanAccess.canRequestSupplemental(session),
+          false,
+          reason: bucket,
+        );
+        expect(JobPlanAccess.canMonitor(session), false, reason: bucket);
+      }
+    },
+  );
+  test('checkpoint permission grants monitoring regardless of role', () async {
+    final session = await _session(['TASK_CHECKPOINT'], accessBucket: 'FIELD');
+    expect(JobPlanAccess.canMonitor(session), true);
+  });
+  test(
+    'read-only monitoring permission does not grant monitoring mutation',
+    () async {
+      final session = await _session([
+        'LIST_CAR_PROGRESS',
+      ], accessBucket: 'FIELD');
+      expect(JobPlanAccess.canMonitor(session), false);
+      expect(JobPlanAccess.canTrack(session), true);
+    },
+  );
+
+  test(
+    'task execution permission can request supplemental work without opening planner',
+    () async {
+      final session = await _session(['TASK_EXECUTE'], accessBucket: 'FIELD');
+      expect(JobPlanAccess.canRequestSupplemental(session), isTrue);
+      expect(JobPlanAccess.canCreate(session), isFalse);
+      expect(JobPlanAccess.canOpenAny(session), isFalse);
+      final viewer = await _session(['TASK_VIEW'], accessBucket: 'FIELD');
+      expect(JobPlanAccess.canRequestSupplemental(viewer), isFalse);
+      final pendingOnly = await _session([
+        'TASK_PENDING',
+      ], accessBucket: 'FIELD');
+      expect(JobPlanAccess.canRequestSupplemental(pendingOnly), isFalse);
+    },
+  );
+
+  test(
     'canonical routes preserve permission checks and reject unknown routes',
     () async {
       final session = await _session(const ['TASK_VIEW']);
@@ -69,28 +114,27 @@ void main() {
     );
   });
 
-  test(
-    'monitoring permission exposes monitor and final validation only',
-    () async {
-      final session = await _session(const ['LIST_CAR_PROGRESS']);
+  test('read monitoring opens browse but cannot validate', () async {
+    final session = await _session(const ['LIST_CAR_PROGRESS']);
 
-      expect(
-        JobPlanAccess.canOpenRoute(session, '/job-plans/v2/monitoring'),
-        isTrue,
-      );
-      expect(
-        JobPlanAccess.canOpenRoute(session, '/job-plans/v2/validation'),
-        isTrue,
-      );
-      expect(
-        JobPlanAccess.canOpenRoute(session, '/job-plans/v2/approval'),
-        isFalse,
-      );
-    },
-  );
+    expect(
+      JobPlanAccess.canOpenRoute(session, '/job-plans/v2/monitoring'),
+      isTrue,
+    );
+    expect(
+      JobPlanAccess.canOpenRoute(session, '/job-plans/v2/validation'),
+      isFalse,
+    );
+    expect(
+      JobPlanAccess.canOpenRoute(session, '/job-plans/v2/approval'),
+      isFalse,
+    );
+  });
 
   test('operator execution access stays on task route only', () async {
-    final session = await _session(const ['TASK_EXECUTE']);
+    final session = await _session(const [
+      'TASK_EXECUTE',
+    ], accessBucket: 'FIELD');
 
     expect(JobPlanAccess.canExecute(session), isTrue);
     expect(JobPlanAccess.canOpenAny(session), isFalse);
@@ -112,7 +156,10 @@ void main() {
   });
 }
 
-Future<SessionManager> _session(List<String> permissions) async {
+Future<SessionManager> _session(
+  List<String> permissions, {
+  String? accessBucket,
+}) async {
   final session = SessionManager(storage: _MemoryStorage());
   await session.login(
     token: 'token',
@@ -125,7 +172,7 @@ Future<SessionManager> _session(List<String> permissions) async {
     jabatan: 'Staff',
     divisionId: 1,
     permissions: permissions,
-    accessBucket: permissions.isEmpty ? 'FIELD' : 'KD',
+    accessBucket: accessBucket ?? (permissions.isEmpty ? 'FIELD' : 'KD'),
     mobileEnabled: true,
   );
   return session;

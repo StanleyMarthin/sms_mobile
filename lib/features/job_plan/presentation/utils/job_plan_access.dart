@@ -14,6 +14,14 @@ abstract class JobPlanAccess {
   static bool canCreate(SessionManager session) =>
       _enabled(session) && session.hasPerm(Perms.jobPlanCreate);
 
+  static bool canRequestSupplemental(SessionManager session) =>
+      _enabled(session) &&
+      session.hasAnyPerm([
+        Perms.jobPlanCreate,
+        Perms.taskExecute,
+        Perms.taskSubmit,
+      ]);
+
   static bool canApprove(SessionManager session) =>
       _enabled(session) && session.hasPerm(Perms.jobPlanReview);
 
@@ -24,11 +32,12 @@ abstract class JobPlanAccess {
         Perms.jobPlanReview,
         Perms.jobPlanUpdate,
         Perms.taskView,
+        Perms.monitoringView,
+        Perms.monitoringDetail,
       ]);
 
   static bool canMonitor(SessionManager session) =>
-      _enabled(session) &&
-      session.hasAnyPerm([Perms.monitoringView, Perms.monitoringDetail]);
+      _enabled(session) && session.hasPerm(Perms.taskCheckpoint);
 
   static bool canExecute(SessionManager session) =>
       _enabled(session) &&
@@ -51,7 +60,8 @@ abstract class JobPlanAccess {
     return switch (canonical) {
       '/plans/create' => canCreate(session),
       '/plans/approval' => canApprove(session),
-      '/plans/monitoring' || '/plans/validation' => canMonitor(session),
+      '/plans/monitoring' => canTrack(session) || canMonitor(session),
+      '/plans/validation' => canMonitor(session),
       '/plans' => canOpenAny(session),
       _ => false,
     };

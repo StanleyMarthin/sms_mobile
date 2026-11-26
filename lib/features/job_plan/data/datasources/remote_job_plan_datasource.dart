@@ -1,13 +1,17 @@
 /*
 Tujuan: Datasource remote job plan untuk draft, browse, submit, dan approval via API.
 Caller: JobPlanRepositoryImpl.
-Dependensi: ApiClient, ApiEndpoints, SessionManager.
+Dependensi: ApiClient, ApiEndpoints, SessionManager, cryptography SHA-256.
 Main Functions: saveDraft, getDraft, submitDraft, browsePlans, createPlan.
 Side Effects: HTTP GET/POST/PUT ke service sm_job_plan.
 */
 library;
 
+import 'dart:convert';
+
+import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 
 import '../../../../core/network/api_client.dart';
 import '../../../../core/network/api_endpoints.dart';
@@ -192,14 +196,24 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
   }
 
   int _draftStartMinute(Map<String, dynamic> item) {
-    final value = _intValue(item['plannedStartMinute'] ?? item['startMinute']);
+    final value = _intValue(
+      item['plannedStartMinute'] ??
+          item['planned_start_minute'] ??
+          item['startMinute'],
+    );
     if (value != null) return value;
-    return _clockToMinutes(item['startTime'] ?? item['targetStartHours']);
+    final clock = _firstText([item['startTime'], item['targetStartHours']]);
+    if (clock.isEmpty) {
+      return _toBool(item['isOvertime'] ?? item['is_overtime']) ? 1020 : 480;
+    }
+    return _clockToMinutes(clock);
   }
 
   int _draftWorkMinutes(Map<String, dynamic> item) {
     final value = _intValue(
-      item['plannedWorkMinutes'] ?? item['durationMinutes'],
+      item['plannedWorkMinutes'] ??
+          item['planned_work_minutes'] ??
+          item['durationMinutes'],
     );
     if (value != null && value > 0) return value;
     final hours = _parseHours(item['targetHours'] ?? item['dailyTargetHours']);
@@ -828,6 +842,8 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
     int? verifiedTotalMinutes,
     int? progressSeen,
     String? note,
+    String? actualStart,
+    String? actualFinish,
   }) async {
     final response = await apiClient.post(
       ApiEndpoints.jobPlanV2Monitor(planId),
@@ -837,6 +853,8 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
         'expectedVersion': metadata.expectedVersion,
         if (verifiedTotalMinutes != null)
           'verifiedTotalMinutes': verifiedTotalMinutes,
+        if (actualStart != null) 'actualStart': actualStart,
+        if (actualFinish != null) 'actualFinish': actualFinish,
         if (progressSeen != null) 'progressSeen': progressSeen,
         if ((note ?? '').isNotEmpty) 'note': note,
       },
@@ -891,6 +909,7 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
     final response = await apiClient.get(
       ApiEndpoints.jobPlanDropdowns,
       queryParameters: {
+        'userId': sessionManager.employeeId ?? '',
         if ((resolvedDivId ?? '').isNotEmpty) 'divisionId': resolvedDivId,
         if ((carId ?? '').trim().isNotEmpty) 'carId': carId,
         if ((coreId ?? '').trim().isNotEmpty) 'coreId': coreId,
@@ -929,6 +948,7 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
     final response = await apiClient.get(
       ApiEndpoints.jobPlanDropdowns,
       queryParameters: {
+        'userId': sessionManager.employeeId ?? '',
         if ((resolvedDivId ?? '').isNotEmpty) 'divisionId': resolvedDivId,
       },
       options: Options(
@@ -960,7 +980,10 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
         : await _resolveNumericDivisionId(divisionId);
     final response = await apiClient.get(
       ApiEndpoints.jobPlanDropdowns,
-      queryParameters: {'divisionId': resolvedDivId ?? divisionId},
+      queryParameters: {
+        'userId': sessionManager.employeeId ?? '',
+        'divisionId': resolvedDivId ?? divisionId,
+      },
       options: Options(
         extra: {'useCache': true, 'cacheDuration': Duration(minutes: 5)},
       ),
@@ -971,20 +994,347 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
 
   // ─── GET /sm/job-plans?action=draft ────────────────────────────
   @override
-  Future<Map<String, dynamic>?> getDraft({required String userId}) async {
-    try {
-      final response = await apiClient.get(
-        ApiEndpoints.jobPlans,
-        queryParameters: {'action': 'draft', 'userId': userId},
-      );
-      final payload = response.data;
-      if (payload is Map<String, dynamic>) {
-        return _normalizeDraftPayloadMap(payload);
-      }
-      return null;
-    } catch (_) {
-      return null;
+  Future<Map<String, dynamic>?> getDraft({required String userId}) =>
+      _readDraft(userId);
+
+  Map<String, dynamic> _responseMap(Object? payload) {
+    if (payload is! Map<String, dynamic>) {
+      throw const FormatException('Respons Job Plan tidak valid.');
     }
+    final data = payload['data'];
+    return data is Map<String, dynamic> ? data : payload;
+  }
+
+  Future<Map<String, dynamic>> _readDraft(String userId) async {
+    final response = await apiClient.get(
+      ApiEndpoints.jobPlans,
+      queryParameters: {'action': 'draft', 'userId': userId},
+    );
+    final payload = _responseMap(response.data);
+    if (payload['items'] is! List) {
+      throw const FormatException('Respons draft tidak valid.');
+    }
+    return _normalizeDraftPayloadMap(payload);
+  }
+
+  String _draftIdentity(Map<String, dynamic> item) =>
+      _draftCommandId('', item, 'identity');
+
+  Map<String, dynamic> _retainDraftLink(
+    Map<String, dynamic> item,
+    Map<String, dynamic>? old,
+  ) => {
+    ...?old,
+    ...item,
+    for (final key in [
+      'operationalPlanId',
+      'operationalCreatePayload',
+      'operationalDraftPayload',
+      'operationalCreateRevision',
+    ])
+      if (old?.containsKey(key) == true) key: old![key],
+  };
+
+  List<Map<String, dynamic>> _draftRows(Map<String, dynamic> draft) =>
+      (draft['items'] as List)
+          .map((row) => Map<String, dynamic>.from(row as Map))
+          .toList();
+
+  Future<void> _writeDraft(
+    String userId,
+    Map<String, dynamic> draft,
+    List<Map<String, dynamic>> items,
+  ) async {
+    await apiClient.post(
+      ApiEndpoints.jobPlans,
+      data: {
+        'action': 'save_draft',
+        'userId': userId,
+        'sourceType': draft['sourceType'] ?? 'COUNTDOWN',
+        'replaceItems': true,
+        'note': draft['note'],
+        if (draft['sourceRefId'] != null) 'sourceRefId': draft['sourceRefId'],
+        'items': items,
+      },
+    );
+  }
+
+  Future<void> _persistSubmissionItem(
+    String userId,
+    Map<String, dynamic> item,
+  ) async {
+    final draft = await _readDraft(userId);
+    final rows = _draftRows(draft);
+    final index = rows.indexWhere(
+      (row) => _draftIdentity(row) == _draftIdentity(item),
+    );
+    if (index < 0) {
+      rows.add(item);
+    } else {
+      rows[index] = Map<String, dynamic>.from(item);
+    }
+    await _writeDraft(userId, draft, rows);
+  }
+
+  Future<void> _removeSubmittedItem(
+    String userId,
+    Map<String, dynamic> item,
+  ) async {
+    final draft = await _readDraft(userId);
+    final rows = _draftRows(draft);
+    rows.removeWhere((row) => _draftIdentity(row) == _draftIdentity(item));
+    await _writeDraft(userId, draft, rows);
+  }
+
+  Map<String, dynamic> _countdownCreatePayload(
+    String userId,
+    Map<String, dynamic> item,
+  ) => {
+    'userId': userId,
+    if (_firstText([item['draftItemId']]).isNotEmpty)
+      'draftItemId': item['draftItemId'],
+    'coreId': '${item['coreId'] ?? item['core_id'] ?? ''}'.trim(),
+    'employeeId':
+        '${item['assignedUserId'] ?? item['employeeId'] ?? item['employee_id'] ?? ''}'
+            .trim(),
+    'taskDate':
+        '${item['taskDate'] ?? item['task_date'] ?? item['workDate'] ?? ''}'
+            .trim(),
+    'plannedStartMinute': _draftStartMinute(item),
+    'plannedWorkMinutes': _draftWorkMinutes(item),
+    'jobDescription': _itemJobDescription(item),
+    'note': item['note']?.toString(),
+    'isOvertime': _toBool(item['isOvertime'] ?? item['is_overtime']),
+    'isRework': _toBool(item['isRework'] ?? item['is_rework']),
+    'isPriority': _toBool(item['isPriority'] ?? item['is_priority']),
+    if (_toBool(item['urgent'] ?? item['isUrgent'])) 'urgent': true,
+    if (_firstText([
+      item['replacesPlanId'],
+      item['replaces_plan_id'],
+    ]).isNotEmpty)
+      'replacesPlanId': _firstText([
+        item['replacesPlanId'],
+        item['replaces_plan_id'],
+      ]),
+  };
+
+  Future<String> _semanticCommandId(
+    String prefix,
+    Map<String, dynamic> payload,
+  ) async {
+    final hash = await Sha256().hash(utf8.encode(jsonEncode(payload)));
+    return '$prefix-${hash.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
+  }
+
+  Future<Map<String, dynamic>> _linkedPlan(
+    String userId,
+    Map<String, dynamic> item,
+  ) async {
+    final draftId = _firstText([item['draftItemId']]);
+    if (draftId.startsWith('qc-rework:')) {
+      final payload = _countdownCreatePayload(userId, item);
+      final response = await apiClient.post(
+        ApiEndpoints.jobPlansV2,
+        data: {
+          ...payload,
+          'commandId': await _semanticCommandId('mobile-qc-draft', payload),
+        },
+      );
+      final data = _responseMap(response.data);
+      final planId = _firstText([data['planId'], data['plan_id']]);
+      if (planId.isEmpty) {
+        throw const FormatException('Plan hasil create tidak ditemukan.');
+      }
+      item['operationalPlanId'] = planId;
+      return _responseMap(
+        (await apiClient.get(
+          ApiEndpoints.jobPlanV2(planId),
+          queryParameters: {'userId': userId},
+        )).data,
+      );
+    }
+    var planId = _firstText([item['linkedPlanId'], item['operationalPlanId']]);
+    if (planId.isNotEmpty) item['operationalPlanId'] = planId;
+    if (planId.isEmpty) {
+      var saved = item['operationalCreatePayload'];
+      if (saved is! Map) {
+        final payload = _countdownCreatePayload(userId, item);
+        saved = {
+          ...payload,
+          'commandId': await _semanticCommandId(
+            '${_draftCommandId(userId, item, 'create')}-r${item['operationalCreateRevision'] ?? 0}',
+            payload,
+          ),
+        };
+        item['operationalCreatePayload'] = saved;
+        await _persistSubmissionItem(userId, item);
+      }
+      final response = await apiClient.post(
+        ApiEndpoints.jobPlansV2,
+        data: saved,
+      );
+      final data = _responseMap(response.data);
+      planId = _firstText([data['planId'], data['plan_id']]);
+      if (planId.isEmpty) {
+        throw const FormatException('Plan hasil create tidak ditemukan.');
+      }
+      item['operationalPlanId'] = planId;
+      await _persistSubmissionItem(userId, item);
+    }
+    return _responseMap(
+      (await apiClient.get(
+        ApiEndpoints.jobPlanV2(planId),
+        queryParameters: {'userId': userId},
+      )).data,
+    );
+  }
+
+  Future<void> _cancelLinkedDraft(
+    String userId,
+    Map<String, dynamic> item,
+  ) async {
+    if (_firstText([item['linkedPlanId'], item['operationalPlanId']]).isEmpty &&
+        item['operationalCreatePayload'] is! Map) {
+      return;
+    }
+    late Map<String, dynamic> plan;
+    try {
+      plan = await _linkedPlan(userId, item);
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (_firstText([item['operationalPlanId']]).isEmpty &&
+          error.requestOptions.method == 'POST' &&
+          error.requestOptions.path.endsWith('/sm/job-plans/v2') &&
+          {400, 403, 404, 409, 422}.contains(status)) {
+        return;
+      }
+      rethrow;
+    }
+    final state = _firstText([plan['approvalState'], plan['approval_state']]);
+    if (state == 'CANCELLED') return;
+    final planId = item['operationalPlanId'] as String;
+    final version = _intValue(plan['version']);
+    if (version == null) {
+      throw const FormatException('Versi plan tidak tersedia.');
+    }
+    await apiClient.put(
+      ApiEndpoints.jobPlanV2(planId),
+      data: {
+        'action': 'cancel',
+        'userId': userId,
+        'commandId': 'mobile-cancel-$planId-$version',
+        'expectedVersion': version,
+        'rejectReason': 'Dihapus oleh pengaju',
+      },
+    );
+  }
+
+  Future<String> _submitCountdownDraft(
+    String userId,
+    Map<String, dynamic> item,
+  ) async {
+    var plan = await _linkedPlan(userId, item);
+    final desired = _countdownCreatePayload(userId, item);
+    final qcRework = _firstText([item['draftItemId']]).startsWith('qc-rework:');
+    var stored = Map<String, dynamic>.from(
+      (qcRework
+              ? _countdownCreatePayload(userId, {
+                  ...plan,
+                  'draftItemId': item['draftItemId'],
+                })
+              : item['operationalDraftPayload'] ??
+                    item['operationalCreatePayload'] ??
+                    _countdownCreatePayload(userId, {
+                      ...plan,
+                      'draftItemId': item['draftItemId'],
+                    }))
+          as Map,
+    );
+    stored.remove('commandId');
+    var state = _firstText([plan['approvalState'], plan['approval_state']]);
+    final needsReplacement =
+        stored['coreId'] != desired['coreId'] ||
+        stored['isOvertime'] != desired['isOvertime'] ||
+        _toBool(stored['urgent']) != _toBool(desired['urgent']) ||
+        stored['replacesPlanId'] != desired['replacesPlanId'];
+    if (state == 'CANCELLED') {
+      if (qcRework) {
+        throw StateError(
+          'Draft rework sudah dihapus. Muat ulang daftar draft.',
+        );
+      }
+      final currentRows = _draftRows(await _readDraft(userId));
+      if (!currentRows.any(
+        (row) => _draftIdentity(row) == _draftIdentity(item),
+      )) {
+        throw StateError('Draft sudah dihapus. Muat ulang daftar draft.');
+      }
+    }
+    if (state == 'CANCELLED' || needsReplacement && state == 'DRAFT') {
+      if (state == 'DRAFT') await _cancelLinkedDraft(userId, item);
+      item.remove('operationalPlanId');
+      item.remove('operationalCreatePayload');
+      item.remove('operationalDraftPayload');
+      item['operationalCreateRevision'] =
+          (_intValue(item['operationalCreateRevision']) ?? 0) + 1;
+      await _persistSubmissionItem(userId, item);
+      return _submitCountdownDraft(userId, item);
+    }
+    if (state != 'DRAFT') {
+      if (!{
+            'DIVISION_REVIEW',
+            'UNIT_REVIEW',
+            'MANAGEMENT_REVIEW',
+            'APPROVED',
+          }.contains(state) ||
+          !mapEquals(stored, desired)) {
+        throw StateError(
+          'Plan sudah berubah. Muat ulang antrean sebelum mengubah draft.',
+        );
+      }
+    } else {
+      if (!mapEquals(stored, desired)) {
+        final version = _intValue(plan['version']);
+        if (version == null) {
+          throw const FormatException('Versi plan tidak tersedia.');
+        }
+        final edits = {...desired}
+          ..remove('coreId')
+          ..remove('isOvertime')
+          ..remove('urgent');
+        final response = await apiClient.put(
+          ApiEndpoints.jobPlanV2(item['operationalPlanId'] as String),
+          data: {
+            ...edits,
+            'action': 'edit_draft',
+            'expectedVersion': version,
+            'commandId': await _semanticCommandId(
+              'mobile-edit-${item['operationalPlanId']}-$version',
+              desired,
+            ),
+          },
+        );
+        plan = _responseMap(response.data);
+        item['operationalDraftPayload'] = desired;
+        await _persistSubmissionItem(userId, item);
+      }
+      final version = _intValue(plan['version']);
+      if (version == null) {
+        throw const FormatException('Versi plan tidak tersedia.');
+      }
+      await apiClient.put(
+        ApiEndpoints.jobPlanV2(item['operationalPlanId'] as String),
+        data: {
+          'action': 'submit',
+          'userId': userId,
+          'commandId': 'mobile-submit-${item['operationalPlanId']}-$version',
+          'expectedVersion': version,
+        },
+      );
+    }
+    final id = item['operationalPlanId'] as String;
+    await _removeSubmittedItem(userId, item);
+    return id;
   }
 
   // ─── POST /sm/job-plans  action=save_draft ─────────────────────
@@ -996,9 +1346,21 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
     bool replaceItems = true,
     String? note,
   }) async {
-    final normalizedItems = items
-        .map((item) => _normalizeDraftItem(item, draftNote: note))
-        .toList();
+    final previous = _draftRows(await _readDraft(userId));
+    final normalizedItems = items.map((item) {
+      final old = previous
+          .where((row) => _draftIdentity(row) == _draftIdentity(item))
+          .firstOrNull;
+      return _normalizeDraftItem(_retainDraftLink(item, old), draftNote: note);
+    }).toList();
+    if (replaceItems) {
+      final retained = normalizedItems.map(_draftIdentity).toSet();
+      for (final old in previous.where(
+        (row) => !retained.contains(_draftIdentity(row)),
+      )) {
+        await _cancelLinkedDraft(userId, old);
+      }
+    }
     final firstItem = normalizedItems.isNotEmpty
         ? normalizedItems.first
         : <String, dynamic>{};
@@ -1025,6 +1387,9 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
   // ─── POST /sm/job-plans  action=delete_draft ───────────────────
   @override
   Future<void> deleteDraft({required String userId}) async {
+    for (final item in _draftRows(await _readDraft(userId))) {
+      await _cancelLinkedDraft(userId, item);
+    }
     await apiClient.post(
       ApiEndpoints.jobPlans,
       data: {'action': 'delete_draft', 'userId': userId},
@@ -1043,10 +1408,14 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
     required String sourceType,
     String? note,
   }) async {
-    final normalizedItems = items
-        .map((item) => _normalizeDraftItem(item, draftNote: note))
-        .toList();
-    if (normalizedItems.isEmpty) return <String>[];
+    if (items.isEmpty) return <String>[];
+    final previous = _draftRows(await _readDraft(userId));
+    final normalizedItems = items.map((item) {
+      final old = previous
+          .where((row) => _draftIdentity(row) == _draftIdentity(item))
+          .firstOrNull;
+      return _normalizeDraftItem(_retainDraftLink(item, old), draftNote: note);
+    }).toList();
 
     final rejectedItems = normalizedItems.where(_isRejectedDraftItem).toList();
     final v2RejectedItems = rejectedItems
@@ -1111,6 +1480,7 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
         },
       );
       createdIds.add(rejectedPlanId);
+      await _removeSubmittedItem(userId, item);
     }
 
     for (final item in legacyRejectedItems) {
@@ -1134,48 +1504,11 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
       } else {
         createdIds.add(rejectedPlanId);
       }
+      await _removeSubmittedItem(userId, item);
     }
 
     for (final item in countdownItems) {
-      final response = await apiClient.post(
-        ApiEndpoints.jobPlansV2,
-        data: {
-          'userId': userId,
-          'coreId': '${item['coreId'] ?? item['core_id'] ?? ''}'.trim(),
-          'employeeId': '${item['assignedUserId'] ?? item['employeeId'] ?? ''}'
-              .trim(),
-          'taskDate': '${item['taskDate'] ?? item['workDate'] ?? ''}'.trim(),
-          'plannedStartMinute': _draftStartMinute(item),
-          'plannedWorkMinutes': _draftWorkMinutes(item),
-          'jobDescription': _itemJobDescription(item),
-          'note': item['note']?.toString(),
-          'commandId': _draftCommandId(userId, item, 'create'),
-          'isOvertime': _toBool(item['isOvertime'] ?? item['is_overtime']),
-        },
-      );
-      final payload = response.data;
-      if (payload is Map<String, dynamic>) {
-        final data = payload['data'];
-        final planId = data is Map<String, dynamic>
-            ? data['planId'] ?? data['plan_id']
-            : payload['planId'] ?? payload['plan_id'];
-        final version = _intValue(
-          data is Map<String, dynamic> ? data['version'] : payload['version'],
-        );
-        if (planId != null) {
-          final planIdText = planId.toString();
-          await apiClient.put(
-            ApiEndpoints.jobPlanV2(planIdText),
-            data: {
-              'action': 'submit',
-              'userId': userId,
-              'commandId': _draftCommandId(userId, item, 'submit'),
-              'expectedVersion': version ?? 1,
-            },
-          );
-          createdIds.add(planIdText);
-        }
-      }
+      createdIds.add(await _submitCountdownDraft(userId, item));
     }
 
     if (legacyItems.isEmpty) return createdIds;
@@ -1206,6 +1539,9 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
       ids = payload['createdIds'] as List<dynamic>? ?? [];
     }
     createdIds.addAll(ids.map((e) => e.toString()));
+    for (final item in legacyItems) {
+      await _removeSubmittedItem(userId, item);
+    }
     return createdIds;
   }
 
@@ -1269,6 +1605,7 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
       if ((deadlineDate ?? '').trim().isNotEmpty) 'deadlineDate': deadlineDate,
       'isOvertime': isOvertime,
       'isNonTechnicalJob': isNonTechnicalJob,
+      if (isUrgent) 'urgent': true,
       'jobDescription': description,
     };
 
@@ -1303,6 +1640,7 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
       'coreId': coreId,
       'carId': carId,
       'sourceType': sourceType,
+      'urgent': isUrgent,
       'sourceRefId': sourceRefId,
       'unitName': unitName,
       'panelName': panelName,
@@ -1559,6 +1897,14 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
       'startTime': startTime,
       'finishTime': finishTime,
       'isOvertime': item['isOvertime'] ?? item['is_overtime'] ?? false,
+      'availableActions':
+          item['availableActions'] ?? item['available_actions'] ?? const [],
+      'urgent': _toBool(item['urgent'] ?? item['isUrgent']),
+      'replacesPlanId': item['replacesPlanId'] ?? item['replaces_plan_id'],
+      'replacedByPlanId':
+          item['replacedByPlanId'] ?? item['replaced_by_plan_id'],
+      'accumulatedMinutes':
+          item['accumulatedMinutes'] ?? item['accumulated_work_minutes'] ?? 0,
       'deadlineDate':
           item['deadlineDate'] ?? item['deadline_date'] ?? item['deadline'],
       'status':
@@ -1677,6 +2023,14 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
       'startTime': startTime,
       'finishTime': finishTime,
       'isOvertime': _toBool(item['isOvertime']),
+      'availableActions':
+          item['availableActions'] ?? item['available_actions'] ?? const [],
+      'urgent': _toBool(item['urgent'] ?? item['isUrgent']),
+      'replacesPlanId': item['replacesPlanId'] ?? item['replaces_plan_id'],
+      'replacedByPlanId':
+          item['replacedByPlanId'] ?? item['replaced_by_plan_id'],
+      'accumulatedMinutes':
+          item['accumulatedMinutes'] ?? item['accumulated_work_minutes'] ?? 0,
       'deadline': _toDate(item['deadlineDate']) == ''
           ? taskDate
           : _toDate(item['deadlineDate']),
@@ -1733,21 +2087,17 @@ class RemoteJobPlanDataSource implements JobPlanDataSource {
   }
 
   // ─── Dropdown resolvers ─────────────────────────────────────────
-  Map<String, List<Map<String, dynamic>>>? _dropdownCache;
 
   Future<Map<String, List<Map<String, dynamic>>>> _getOrFetchDropdowns() async {
-    if (_dropdownCache != null) return _dropdownCache!;
-    try {
-      _dropdownCache = await getDropdowns();
-    } catch (_) {
-      _dropdownCache = {};
-    }
-    return _dropdownCache!;
+    return getDropdowns();
   }
 
   Future<String?> _resolveNumericDivisionId(String divisionName) async {
     try {
-      final response = await apiClient.get(ApiEndpoints.jobPlanDropdowns);
+      final response = await apiClient.get(
+        ApiEndpoints.jobPlanDropdowns,
+        queryParameters: {'userId': sessionManager.employeeId ?? ''},
+      );
       final payload = response.data as Map<String, dynamic>? ?? {};
       final divisions = _asMapList(payload['divisions']);
       final dName = divisionName.trim().toUpperCase();

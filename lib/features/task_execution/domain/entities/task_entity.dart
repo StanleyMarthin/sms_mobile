@@ -9,6 +9,34 @@ library;
 
 import 'package:equatable/equatable.dart';
 
+class TaskExecutionSegment extends Equatable {
+  final String segmentId;
+  final String startedAt;
+  final String? finishedAt;
+  final int breakMinutes;
+  final int workedMinutes;
+  final String? closeReason;
+
+  const TaskExecutionSegment({
+    required this.segmentId,
+    required this.startedAt,
+    this.finishedAt,
+    this.breakMinutes = 0,
+    this.workedMinutes = 0,
+    this.closeReason,
+  });
+
+  @override
+  List<Object?> get props => [
+    segmentId,
+    startedAt,
+    finishedAt,
+    breakMinutes,
+    workedMinutes,
+    closeReason,
+  ];
+}
+
 /// Represents a mechanic's daily task assignment from SM Restoration ERP.
 ///
 /// This task appears on the mechanic's dashboard for the current day and combines:
@@ -113,6 +141,7 @@ class TaskEntity extends Equatable {
   /// From: trx_jobdesc_actual.start_time (first log for this plandaily)
   /// Null if work hasn't started yet.
   final String? startedAt;
+  final String? activeSegmentStartedAt;
 
   /// ISO 8601 formatted timestamp when mechanic finished work.
   /// From: trx_jobdesc_actual.finish_time (last completed log)
@@ -145,6 +174,12 @@ class TaskEntity extends Equatable {
 
   /// Progress explicitly submitted by operator, when backend provides it.
   final double? submittedProgressPercent;
+  final String? executionNote;
+  final List<TaskExecutionSegment> executionSegments;
+  final bool isTechnical;
+  final List<String> photosBefore;
+  final List<String> photosProcess;
+  final List<String> photosAfter;
 
   /// True after OP has submitted at least one monitoring/progress record.
   /// Once set, OP can no longer reopen or resubmit this task from the mobile flow.
@@ -167,6 +202,10 @@ class TaskEntity extends Equatable {
   final int accumulatedMinutes;
   final int verifiedMinutes;
   final bool projectionReady;
+  final int? executionBudgetMinutes;
+  final String? executionDeadline;
+  final String? continuationOf;
+  final String? replacedByPlanId;
 
   const TaskEntity({
     required this.plandailyId,
@@ -186,6 +225,7 @@ class TaskEntity extends Equatable {
     this.targetFinishTime = '16:00',
     required this.createdAt,
     this.startedAt,
+    this.activeSegmentStartedAt,
     this.completedAt,
     required this.taskCategory,
     required this.jobDescription,
@@ -194,6 +234,12 @@ class TaskEntity extends Equatable {
     required this.ownerName,
     required this.totalActualHours,
     this.submittedProgressPercent,
+    this.executionNote,
+    this.executionSegments = const [],
+    this.isTechnical = true,
+    this.photosBefore = const [],
+    this.photosProcess = const [],
+    this.photosAfter = const [],
     this.hasMonitoringRecord = false,
     this.isRework = false,
     this.isOvertime = false,
@@ -205,9 +251,18 @@ class TaskEntity extends Equatable {
     this.accumulatedMinutes = 0,
     this.verifiedMinutes = 0,
     this.projectionReady = false,
+    this.executionBudgetMinutes,
+    this.executionDeadline,
+    this.continuationOf,
+    this.replacedByPlanId,
   });
 
   String get planId => plandailyId;
+
+  bool get hasStarted =>
+      startedAt != null ||
+      executionSegments.isNotEmpty ||
+      accumulatedMinutes > 0;
 
   bool get isV2 =>
       approvalState != null || executionState != null || ledgerState != null;
@@ -215,7 +270,34 @@ class TaskEntity extends Equatable {
   int get unverifiedMinutes =>
       (accumulatedMinutes - verifiedMinutes).clamp(0, accumulatedMinutes);
 
+  double get executionWorkedHours {
+    final activeStart = isInProgress
+        ? DateTime.tryParse(activeSegmentStartedAt ?? '')
+        : null;
+    final activeSeconds = activeStart == null
+        ? 0
+        : DateTime.now()
+              .difference(activeStart)
+              .inSeconds
+              .clamp(0, double.maxFinite);
+    return accumulatedMinutes / 60 + activeSeconds / 3600;
+  }
+
+  bool get _jobProgressComplete =>
+      submittedProgressPercent == 100 ||
+      (submittedProgressPercent == null &&
+          {
+            'READY_QC',
+            'QC_READY',
+            'DONE',
+          }.contains(status.trim().toUpperCase()));
+
+  bool get isCancelled =>
+      {'CANCEL', 'CANCELLED'}.contains(status.trim().toUpperCase());
+
   String get mobileExecutionState {
+    if (replacedByPlanId != null) return 'REPLACED';
+    if (isCancelled) return 'CANCEL';
     if (!isV2) return status.trim().toUpperCase();
     final execution = executionState?.trim().toUpperCase();
     final ledger = ledgerState?.trim().toUpperCase();
@@ -225,7 +307,7 @@ class TaskEntity extends Equatable {
       return 'WAITING_VALIDATION';
     }
     if (execution == 'VALIDATED' && ledger == 'FINALIZED') {
-      return 'WAITING_QC';
+      return _jobProgressComplete ? 'WAITING_QC' : 'SESSION_CLOSED';
     }
     if (approvalState?.trim().toUpperCase() == 'APPROVED') {
       return projectionReady ? 'APPROVED' : 'SYNCING';
@@ -234,44 +316,34 @@ class TaskEntity extends Equatable {
   }
 
   String get mobileExecutionLabel => switch (mobileExecutionState) {
+    'REPLACED' => 'Pending · Diganti',
     'APPROVED' => 'Siap',
     'RUNNING' => 'Berjalan',
-    'HOLD' => 'Hold',
+    'HOLD' => hasStarted ? 'Jeda' : 'Pending',
     'WAITING_VALIDATION' => 'Menunggu KD',
     'WAITING_QC' => 'Menunggu QC',
+    'SESSION_CLOSED' => 'Sesi ditutup',
     'DONE' => 'Selesai',
+    'CANCEL' => 'Dibatalkan',
     'SYNCING' => 'Sinkron',
     _ => mobileExecutionState,
   };
 
+  // Resume memakai state canonical; projection hanya wajib untuk start pertama.
   bool get canResume =>
+      replacedByPlanId == null &&
+      !isCancelled &&
       isV2 &&
       approvalState?.trim().toUpperCase() == 'APPROVED' &&
-      executionState?.trim().toUpperCase() == 'HOLD' &&
-      projectionReady;
+      executionState?.trim().toUpperCase() == 'HOLD';
 
-  /// Returns true if the mechanic can start this task now.
-  /// Business Rule #1: Panel must NOT be locked and task must be assigned/ready.
-  /// Also must not already be in progress or completed.
   bool get canStart {
-    if (isV2) {
-      return approvalState?.trim().toUpperCase() == 'APPROVED' &&
-          executionState?.trim().toUpperCase() == 'NOT_STARTED' &&
-          projectionReady;
-    }
-    final normalizedStatus = status.trim().toUpperCase();
-    final blockedByOtherWorker = isPanelLocked && lockedByName != null;
-    return !blockedByOtherWorker &&
-        (normalizedStatus == 'PLAN' ||
-            normalizedStatus == 'ASSIGNED' ||
-            normalizedStatus == 'PROSES' ||
-            normalizedStatus == 'ONPROGRESS' ||
-            normalizedStatus == 'ON_PROGRESS') &&
-        normalizedStatus != 'PENDING' &&
-        !hasMonitoringRecord &&
-        !hasClosedExecutionSession &&
-        !isInProgress &&
-        !isCompleted;
+    return replacedByPlanId == null &&
+        isV2 &&
+        !isCancelled &&
+        approvalState?.trim().toUpperCase() == 'APPROVED' &&
+        executionState?.trim().toUpperCase() == 'NOT_STARTED' &&
+        projectionReady;
   }
 
   /// Returns true when at least one execution session has been closed/submitted.
@@ -281,37 +353,28 @@ class TaskEntity extends Equatable {
   /// Returns true when OP has already submitted the monitoring form.
   /// Ini mengunci kartu agar tidak bisa di-klik "Selesaikan" lagi
   /// sampai sesi pengerjaan berikutnya dimulai.
-  bool get isMonitoringLocked =>
-      hasMonitoringRecord || hasClosedExecutionSession;
+  bool get isMonitoringLocked => isV2
+      ? {
+          'FINISHED_PENDING_VALIDATION',
+          'VALIDATED',
+        }.contains(executionState?.trim().toUpperCase())
+      : hasMonitoringRecord || hasClosedExecutionSession;
 
   /// Returns true if work has started on this task.
   bool get isInProgress {
-    if (isV2) {
-      return executionState?.trim().toUpperCase() == 'RUNNING';
-    }
-    final normalizedStatus = status.trim().toUpperCase();
-    final isActiveStatus =
-        normalizedStatus == 'ONPROGRESS' ||
-        normalizedStatus == 'ON_PROGRESS' ||
-        normalizedStatus == 'PROSES';
-
-    // Timer berjalan JIKA:
-    // 1. Status aktif di lapangan (PROSES / ONPROGRESS)
-    // 2. Waktu mulai (startedAt) sudah ada (klik Start)
-    // 3. Waktu selesai (completedAt) BELUM ada
-    // 4. Mekanik BELUM klik "Submit" untuk sesi ini (hasMonitoringRecord)
-    return isActiveStatus &&
-        startedAt != null &&
-        !hasClosedExecutionSession &&
-        !hasMonitoringRecord;
+    return isV2 &&
+        !isCancelled &&
+        executionState?.trim().toUpperCase() == 'RUNNING';
   }
 
   /// Returns true if work has been completed (status is terminal).
   /// Note: completedAt != null does NOT mean completed — a task can have
   /// a finish_time from a submitted session but still need more work (< 100%).
   bool get isCompleted {
+    if (isCancelled) return true;
     if (isV2) {
-      return executionState?.trim().toUpperCase() == 'VALIDATED';
+      return executionState?.trim().toUpperCase() == 'VALIDATED' &&
+          _jobProgressComplete;
     }
     final normalizedStatus = status.trim().toUpperCase();
     final noRemainingWork = remainingHours <= 0.0001;
@@ -366,6 +429,7 @@ class TaskEntity extends Equatable {
     targetFinishTime,
     createdAt,
     startedAt,
+    activeSegmentStartedAt,
     completedAt,
     taskCategory,
     jobDescription,
@@ -374,6 +438,12 @@ class TaskEntity extends Equatable {
     ownerName,
     totalActualHours,
     submittedProgressPercent,
+    executionNote,
+    executionSegments,
+    isTechnical,
+    photosBefore,
+    photosProcess,
+    photosAfter,
     hasMonitoringRecord,
     isRework,
     isOvertime,
@@ -385,5 +455,9 @@ class TaskEntity extends Equatable {
     accumulatedMinutes,
     verifiedMinutes,
     projectionReady,
+    executionBudgetMinutes,
+    executionDeadline,
+    continuationOf,
+    replacedByPlanId,
   ];
 }

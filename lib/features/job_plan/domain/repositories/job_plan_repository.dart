@@ -86,6 +86,8 @@ abstract class JobPlanRepository {
     int? verifiedTotalMinutes,
     int? progressSeen,
     String? note,
+    String? actualStart,
+    String? actualFinish,
   });
 
   Future<JobPlan> validatePlan({

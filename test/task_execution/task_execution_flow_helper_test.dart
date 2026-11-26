@@ -11,6 +11,60 @@ import 'package:sm_system/features/task_execution/presentation/utils/task_execut
 
 void main() {
   group('TaskExecutionFlowHelper', () {
+    test('overtime finish retains next-day and resumed active-start dates', () {
+      final start = DateTime(2026, 11, 6, 17);
+      final night = TaskExecutionFlowHelper.buildSessionFinishDateTime(
+        startedAt: start,
+        finishTime: const TimeOfDay(hour: 2, minute: 0),
+        allowOvernight: true,
+        referenceTime: DateTime(2026, 11, 7, 2),
+      );
+      expect(night, DateTime(2026, 11, 7, 2));
+      final resumed = TaskExecutionFlowHelper.buildSessionFinishDateTime(
+        startedAt: DateTime(2026, 11, 7, 0, 30),
+        finishTime: const TimeOfDay(hour: 2, minute: 0),
+        allowOvernight: true,
+      );
+      expect(resumed, DateTime(2026, 11, 7, 2));
+      final fullDay = TaskExecutionFlowHelper.buildSessionFinishDateTime(
+        startedAt: start,
+        finishTime: const TimeOfDay(hour: 17, minute: 0),
+        allowOvernight: true,
+        referenceTime: DateTime(2026, 11, 7, 17),
+      );
+      expect(fullDay.difference(start), const Duration(hours: 24));
+      final normal = TaskExecutionFlowHelper.buildSessionFinishDateTime(
+        startedAt: start,
+        finishTime: const TimeOfDay(hour: 2, minute: 0),
+      );
+      expect(normal.isBefore(start), isTrue);
+    });
+
+    test('actual overtime uses the finish calendar date beyond 24 hours', () {
+      final start = DateTime(2026, 11, 6, 17);
+      final finish = TaskExecutionFlowHelper.buildSessionFinishDateTime(
+        startedAt: start,
+        finishTime: const TimeOfDay(hour: 2, minute: 0),
+        allowOvernight: true,
+        referenceTime: DateTime(2026, 11, 8, 2),
+      );
+      expect(finish, DateTime(2026, 11, 8, 2));
+      final hours = TaskExecutionFlowHelper.computeSessionHours(
+        startTime: const TimeOfDay(hour: 17, minute: 0),
+        finishTime: const TimeOfDay(hour: 2, minute: 0),
+        breakDurationMinutes: 60,
+        startedAt: start,
+        finishedAt: finish,
+      );
+      expect(hours, 32);
+      final normal = TaskExecutionFlowHelper.buildSessionFinishDateTime(
+        startedAt: start,
+        finishTime: const TimeOfDay(hour: 18, minute: 0),
+        referenceTime: DateTime(2026, 11, 8, 18),
+      );
+      expect(normal, DateTime(2026, 11, 6, 18));
+    });
+
     test(
       'anchors submit timestamps to the task date instead of device today',
       () {

@@ -1,8 +1,8 @@
 /*
-Tujuan: Halaman mobile Unit Preparation untuk navigasi unit -> component -> panel -> survey catalog.
+Tujuan: Pendataan Unit dengan Catalog referensi dan Master Panel operasional.
 Caller: GoRouter route /unit-preparation.
 Dependensi: ApiClient, SessionManager, UploadService, InAppCameraPage, RemoteUnitPreparationDatasource, UnitPreparationCatalogHelper.
-Main Functions: load units, load catalog hierarchy, add panel/items, survey, confirm, annotate foto.
+Main Functions: load units, pilih Catalog/Master Panel, tambah panel/child, survey, confirm, annotate foto.
 Side Effects: HTTP request pendataan dan materialization ke be_sms.
 */
 
@@ -20,9 +20,15 @@ import '../../../../core/network/api_client.dart';
 import '../../../../core/services/upload_service.dart';
 import '../../../../core/session/session_manager.dart';
 import '../../../../core/widgets/in_app_camera_page.dart';
+import '../../../countdown/domain/repositories/countdown_repository.dart';
+import '../../../countdown/domain/entities/countdown_entities.dart';
+import '../../../countdown/presentation/pages/master_panel_tracking_view.dart';
+import '../../../countdown/presentation/widgets/part_process_list.dart';
 import '../../data/datasources/remote_unit_preparation_datasource.dart';
 import '../../domain/entities/unit_preparation_models.dart';
 import '../utils/unit_preparation_catalog_helper.dart';
+import '../widgets/catalog_batch_items_sheet.dart';
+import '../widgets/master_panel_create_sheet.dart';
 
 class UnitPreparationPage extends StatefulWidget {
   const UnitPreparationPage({
@@ -66,6 +72,7 @@ class _UnitPreparationPageState extends State<UnitPreparationPage> {
   String catalogQuery = '';
   String panelQuery = '';
   String partQuery = '';
+  bool _masterPanelMode = false;
   bool unitsLoaded = false;
   bool catalogLoaded = false;
   bool loading = false;
@@ -226,6 +233,7 @@ class _UnitPreparationPageState extends State<UnitPreparationPage> {
   Future<void> selectUnit(UnitPreparationUnit unit) async {
     setState(() {
       selectedUnit = unit;
+      _masterPanelMode = false;
       step = _PreparationStep.components;
       selectedComponent = '';
       selectedReference = null;
@@ -470,45 +478,24 @@ class _UnitPreparationPageState extends State<UnitPreparationPage> {
     final rows = await showModalBottomSheet<List<CatalogBatchItemRow>>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _BatchItemsSheet(panelName: reference.panelName),
+      isDismissible: false,
+      enableDrag: false,
+      builder: (_) => CatalogBatchItemsSheet(
+        panelName: reference.panelName,
+        onSave: (rows) async {
+          final updated = await datasource.savePanelItemsBatch(
+            unitId: currentUnitId,
+            panelId: reference.id,
+            items: UnitPreparationCatalogHelper.batchItemPayloads(rows),
+          );
+          if (mounted) upsertReference(updated);
+        },
+      ),
     );
-    if (rows == null) return;
-    final payloads = UnitPreparationCatalogHelper.batchItemPayloads(rows);
-    if (payloads.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Tidak ada item yang disimpan.')),
-        );
-      }
-      return;
-    }
-    setState(() {
-      loading = true;
-      message = null;
-    });
-    try {
-      final updated = await datasource.savePanelItemsBatch(
-        unitId: currentUnitId,
-        panelId: reference.id,
-        items: payloads,
-      );
-      if (!mounted) return;
-      upsertReference(updated);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${payloads.length} item disimpan.')),
-      );
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => message = _unitPreparationErrorMessage(
-            error,
-            fallback: 'Gagal menyimpan item.',
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => loading = false);
-    }
+    if (rows == null || !mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('${rows.length} item disimpan.')));
   }
 
   Future<void> savePositionMarker(
@@ -584,7 +571,7 @@ class _UnitPreparationPageState extends State<UnitPreparationPage> {
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _PartDetailSheet(entry: entry),
+      builder: (_) => _PartDetailSheet(entry: entry, unitId: currentUnitId),
     );
   }
 
@@ -634,23 +621,100 @@ class _UnitPreparationPageState extends State<UnitPreparationPage> {
     }
   }
 
+  Future<bool> _createMasterPanel(List<MasterPanelTrackingPart> records) async {
+    final result = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      builder: (_) => MasterPanelCreateSheet(
+        records: records,
+        onSave: (input) => datasource.createMasterPanel(currentUnitId, input),
+      ),
+    );
+    return result == true;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final hasUnit = selectedUnit != null && step != _PreparationStep.units;
+    final showMasterPanel = hasUnit && _masterPanelMode;
     return Column(
       children: [
-        if (message != null)
+        if (hasUnit)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+            child: Row(
+              children: [
+                for (final masterMode in [false, true])
+                  Expanded(
+                    child: TextButton(
+                      onPressed: () =>
+                          setState(() => _masterPanelMode = masterMode),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                        backgroundColor: _masterPanelMode == masterMode
+                            ? AppColors.gold.withValues(alpha: .15)
+                            : null,
+                        foregroundColor: _masterPanelMode == masterMode
+                            ? (AppColors.isLight
+                                  ? AppColors.textPrimary
+                                  : AppColors.gold)
+                            : AppColors.textSecondary,
+                      ),
+                      child: Text(
+                        masterMode ? 'Master Panel' : 'Catalog',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        if (showMasterPanel)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: _UnitSummaryHeader(
+              title: unitTitle,
+              subtitle: unitSubtitle,
+              onBack: widget.initialUnitId?.trim().isNotEmpty == true
+                  ? null
+                  : () => setState(() {
+                      _masterPanelMode = false;
+                      step = _PreparationStep.units;
+                    }),
+            ),
+          ),
+        if (message != null && !showMasterPanel)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
             child: _InlineError(message: message!),
           ),
-        if (loading) const LinearProgressIndicator(minHeight: 2),
+        if (loading && !showMasterPanel)
+          const LinearProgressIndicator(minHeight: 2),
         Expanded(
-          child: switch (step) {
-            _PreparationStep.units => buildUnitList(),
-            _PreparationStep.components => buildComponentList(),
-            _PreparationStep.panels => buildPanelList(),
-            _PreparationStep.panel => buildPanelWorkspace(),
-          },
+          child: showMasterPanel
+              ? MasterPanelTrackingView(
+                  key: ValueKey(currentUnitId),
+                  unit: CountdownUnit(
+                    carId: currentUnitId,
+                    unitName: unitTitle,
+                    owner: selectedUnit!.customerName ?? '',
+                    progress: 0,
+                    status: selectedUnit!.status ?? 'PLAN',
+                    division: sessionManager.divisionName ?? '',
+                  ),
+                  repository: sl<CountdownRepository>(),
+                  onCreate: sessionManager.hasPerm('unit_panel.manage')
+                      ? _createMasterPanel
+                      : null,
+                )
+              : switch (step) {
+                  _PreparationStep.units => buildUnitList(),
+                  _PreparationStep.components => buildComponentList(),
+                  _PreparationStep.panels => buildPanelList(),
+                  _PreparationStep.panel => buildPanelWorkspace(),
+                },
         ),
       ],
     );
@@ -1001,205 +1065,6 @@ class _PanelCreateSheetState extends State<_PanelCreateSheet> {
         ),
       ),
     );
-  }
-}
-
-class _BatchItemsSheet extends StatefulWidget {
-  const _BatchItemsSheet({required this.panelName});
-
-  final String panelName;
-
-  @override
-  State<_BatchItemsSheet> createState() => _BatchItemsSheetState();
-}
-
-class _BatchItemsSheetState extends State<_BatchItemsSheet> {
-  final rows = <_BatchItemControllers>[];
-
-  @override
-  void initState() {
-    super.initState();
-    rows.addAll(List.generate(3, (_) => _BatchItemControllers()));
-  }
-
-  @override
-  void dispose() {
-    for (final row in rows) {
-      row.dispose();
-    }
-    super.dispose();
-  }
-
-  List<CatalogBatchItemRow> buildRows() {
-    return rows
-        .map(
-          (row) => CatalogBatchItemRow(
-            code: row.code.text,
-            partNumber: row.partNumber.text,
-            itemName: row.itemName.text,
-            position: row.position.text,
-            qtyNormal: row.qtyNormal.text,
-          ),
-        )
-        .toList();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.86,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Tambah Item ${widget.panelName}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Tambah row',
-                    onPressed: () =>
-                        setState(() => rows.add(_BatchItemControllers())),
-                    icon: const Icon(Icons.add_rounded),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: ListView.separated(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  0,
-                  16,
-                  12 + MediaQuery.of(context).viewInsets.bottom,
-                ),
-                itemCount: rows.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 10),
-                itemBuilder: (context, index) {
-                  final row = rows[index];
-                  return DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surface,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Theme.of(context).dividerColor),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: Column(
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: row.code,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Code',
-                                    isDense: true,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: TextField(
-                                  controller: row.partNumber,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Part Number',
-                                    isDense: true,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: row.itemName,
-                            decoration: const InputDecoration(
-                              labelText: 'Alias / Nama Tampilan',
-                              isDense: true,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: row.position,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Detail / Posisi',
-                                    isDense: true,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                width: 96,
-                                child: TextField(
-                                  controller: row.qtyNormal,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Qty',
-                                    isDense: true,
-                                  ),
-                                  keyboardType: TextInputType.number,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Kembali'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: () => Navigator.pop(context, buildRows()),
-                      child: const Text('Save Batch'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _BatchItemControllers {
-  final code = TextEditingController();
-  final partNumber = TextEditingController();
-  final itemName = TextEditingController();
-  final position = TextEditingController();
-  final qtyNormal = TextEditingController();
-
-  void dispose() {
-    code.dispose();
-    partNumber.dispose();
-    itemName.dispose();
-    position.dispose();
-    qtyNormal.dispose();
   }
 }
 
@@ -1806,20 +1671,20 @@ String _unitPreparationErrorMessage(Object error, {required String fallback}) {
 }
 
 class _PartDetailSheet extends StatelessWidget {
-  const _PartDetailSheet({required this.entry});
+  const _PartDetailSheet({required this.entry, required this.unitId});
 
   final CatalogSearchEntry entry;
+  final String unitId;
 
   @override
   Widget build(BuildContext context) {
     final item = entry.item;
     final alias = item.isConfirmed ? item.aliasName : null;
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.88,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
           children: [
             Row(
               children: [
@@ -1856,6 +1721,19 @@ class _PartDetailSheet extends StatelessWidget {
               label: 'Reference Panel',
               value:
                   '${entry.reference.componentName} > ${entry.reference.panelName}',
+            ),
+            const SizedBox(height: 20),
+            Text(
+              'Proses terkait',
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 10),
+            PartProcessSection(
+              unitId: unitId,
+              panelId: item.promotedPanelId,
+              repository: sl<CountdownRepository>(),
             ),
           ],
         ),

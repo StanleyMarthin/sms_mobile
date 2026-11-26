@@ -165,7 +165,8 @@ class _CountdownPageState extends State<CountdownPage> {
 
   Widget _buildVehicleCard(BuildContext context, CountdownUnit unit) {
     final progress = unit.progress / 100;
-    final isPm = sl<SessionManager>().isGlobalAccess;
+    final session = sl<SessionManager>();
+    final isPm = !session.hasAnyPerm([Perms.jobPlanCreate, Perms.countdownMarkQcReady, Perms.countdownRequestRevision]);
     final isFocused = widget.focusCarId == unit.carId;
 
     return InkWell(

@@ -9,6 +9,7 @@ import 'pr_item.dart';
 
 class PRHeader {
   final String reqId;
+  final bool canApprove;
   final String? prNumber;
   final String? carName;
   final String? divisionName;
@@ -28,6 +29,7 @@ class PRHeader {
 
   PRHeader({
     required this.reqId,
+    this.canApprove = false,
     this.prNumber,
     this.carName,
     this.divisionName,
@@ -57,6 +59,7 @@ class PRHeader {
 
     return PRHeader(
       reqId: '${json['reqId'] ?? json['id'] ?? ''}',
+      canApprove: json['canApprove'] == true || json['can_approve'] == true,
       prNumber: json['prNumber'] as String? ?? json['pr_number'] as String?,
       carName: json['car_name'] as String? ?? json['carName'] as String?,
       divisionName:

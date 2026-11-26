@@ -11,6 +11,8 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/errors/error_message.dart';
+import '../../../../core/di/injection.dart';
+import '../../../../core/session/session_manager.dart';
 import '../../../job_plan/domain/repositories/job_plan_repository.dart';
 import '../../domain/entities/countdown_entities.dart';
 import '../../domain/repositories/countdown_repository.dart';
@@ -86,6 +88,10 @@ class CountdownDetailSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final session = sl<SessionManager>();
+    final canCreate = session.mobileEnabled && session.hasPerm(Perms.jobPlanCreate);
+    final canDeclare = session.mobileEnabled && session.hasPerm(Perms.countdownMarkQcReady);
+    final canRevise = session.mobileEnabled && session.hasPerm(Perms.countdownRequestRevision);
     final effectiveStatus = CountdownHelper.effectiveCountdownStatus(
       item,
     ).toUpperCase();
@@ -198,9 +204,9 @@ class CountdownDetailSheet extends StatelessWidget {
                   SizedBox(height: 12),
 
                   // ── Actions ──
-                  if (!isPm) ...[
+                  ...[
                     // Create Plan button
-                    if (!isDone)
+                    if (!isDone && canCreate)
                       FilledButton.icon(
                         onPressed: () async {
                           final created =
@@ -234,7 +240,7 @@ class CountdownDetailSheet extends StatelessWidget {
                     SizedBox(height: 8),
 
                     // Declare complete button
-                    if (!isDone)
+                    if (!isDone && canDeclare)
                       FilledButton.icon(
                         onPressed: () async {
                           final confirmed =
@@ -284,7 +290,7 @@ class CountdownDetailSheet extends StatelessWidget {
                     SizedBox(height: 8),
 
                     // Revision request button
-                    if (!isDone && !hasActiveRevision)
+                    if (!isDone && !hasActiveRevision && canRevise)
                       OutlinedButton.icon(
                         onPressed: () async {
                           final submitted =
@@ -333,16 +339,7 @@ class CountdownDetailSheet extends StatelessWidget {
                       ),
                     ),
                   ],
-                  if (isPm) ...[
-                    Text(
-                      'Mode PM: Anda dapat melihat detail aktual pada halaman countdown.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppColors.textMuted,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
+
                 ],
               ),
             ),

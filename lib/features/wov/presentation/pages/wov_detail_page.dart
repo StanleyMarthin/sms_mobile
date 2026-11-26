@@ -12,6 +12,10 @@ import '../../../../core/session/session_manager.dart';
 import '../../data/datasources/remote_wov_datasource.dart';
 import '../../data/models/wov_order.dart';
 
+bool canApproveVendorOrder(SessionManager session, WOVOrder? item) =>
+    session.mobileEnabled && session.hasPerm(Perms.vendorApprove) &&
+    item?.canApprove == true && (item?.accTracking?.startsWith('PENDING_') ?? false);
+
 class WovDetailPage extends StatefulWidget {
   final String reqId;
   const WovDetailPage({super.key, required this.reqId});
@@ -58,20 +62,7 @@ class _WovDetailPageState extends State<WovDetailPage> {
     );
   }
 
-  bool _canApprove() {
-    final acc = _wov?.accTracking;
-    if (acc == null || acc == 'APPROVED') return false;
-    final session = sl<SessionManager>();
-    if (!hasPermission(session.role, Permission.wovApprove)) {
-      return false;
-    }
-    return switch (acc) {
-      'PENDING_ADV' => session.isAdvisorAccess,
-      'PENDING_KP' => session.isKpAccess,
-      'PENDING_PM' => session.isGlobalAccess,
-      _ => false,
-    };
-  }
+  bool _canApprove() => canApproveVendorOrder(sl<SessionManager>(), _wov);
 
   bool _canUpdateStatus() {
     final session = sl<SessionManager>();

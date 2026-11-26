@@ -84,11 +84,28 @@ class JobPlanApiModel {
       startMinute: startMinute,
       durationMinutes: durationMinutes,
       isOvertime: _bool('isOvertime', 'is_overtime'),
+      urgent: _bool('urgent', 'isUrgent'),
+      availableActions:
+          (json['availableActions'] ?? json['available_actions']) is List
+          ? List<String>.unmodifiable(
+              (json['availableActions'] ?? json['available_actions'] as List)
+                  .whereType<String>(),
+            )
+          : const [],
       deadline: _string(['deadline'], fallback: taskDate),
-      status: _string(['legacy_status', 'approvalState', 'approval_state']),
-      approvalState: _string(['approvalState', 'approval_state']),
-      executionState: _string(['executionState', 'execution_state']),
-      ledgerState: _string(['ledgerState', 'ledger_state']),
+      status: _string([
+        'legacy_status',
+        'legacyStatus',
+        'status',
+        'approvalState',
+        'approval_state',
+      ]).toUpperCase(),
+      approvalState: _string(['approvalState', 'approval_state']).toUpperCase(),
+      executionState: _string([
+        'executionState',
+        'execution_state',
+      ]).toUpperCase(),
+      ledgerState: _string(['ledgerState', 'ledger_state']).toUpperCase(),
       createdBy: _string(['createdBy', 'created_by']),
       version: _int('version') ?? 0,
       readSource: _string(['source']),
@@ -130,8 +147,16 @@ class JobPlanApiModel {
           ) ??
           0,
       progress:
-          _int('progress', 'actual_progress_percent', 'progressSeen') ?? 0,
+          _int('progressPercent', 'progress_percent') ??
+          _int('progress', 'actual_progress_percent', 'progressSeen') ??
+          0,
       monitoringHistory: _monitoringHistory(),
+      executionSegments: _executionSegments(),
+      activeSegmentStartedAt: _string([
+        'activeSegmentStartedAt',
+        'active_segment_started_at',
+      ]),
+      executionNote: _string(['executionNote', 'execution_note']),
       note: _string(['note']),
     );
   }
@@ -151,6 +176,25 @@ class JobPlanApiModel {
       );
     }
     return entries;
+  }
+
+  List<JobPlanExecutionSegment> _executionSegments() {
+    final raw = json['executionSegments'] ?? json['execution_segments'];
+    if (raw is! List) return const [];
+    return List.unmodifiable(
+      raw.whereType<Map>().map(
+        (item) => JobPlanExecutionSegment(
+          segmentId: '${item['segmentId'] ?? item['segment_id'] ?? ''}',
+          startedAt: '${item['startedAt'] ?? item['started_at'] ?? ''}',
+          finishedAt: '${item['finishedAt'] ?? item['finished_at'] ?? ''}',
+          workedMinutes:
+              _readInt(item['workedMinutes'] ?? item['worked_minutes']) ?? 0,
+          breakMinutes:
+              _readInt(item['breakMinutes'] ?? item['break_minutes']) ?? 0,
+          closeReason: '${item['closeReason'] ?? item['close_reason'] ?? ''}',
+        ),
+      ),
+    );
   }
 
   String _string(List<String> keys, {String fallback = ''}) {

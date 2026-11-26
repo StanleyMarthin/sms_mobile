@@ -214,6 +214,9 @@ class WarehouseRepositoryImpl implements WarehouseRepository {
     final qty = (m['qty'] as num?)?.toDouble() ?? 0;
     return WarehouseLog(
       id: '${m['id'] ?? ''}',
+      canApprove: m['canApprove'] == true || m['can_approve'] == true,
+      availableActions: (m['availableActions'] as List? ?? m['available_actions'] as List? ?? const [])
+          .whereType<String>().toList(),
       transactionType: '${m['transactionType'] ?? ''}',
       itemCategory: '${m['itemCategory'] ?? ''}',
       itemName: '${m['itemName'] ?? ''}',

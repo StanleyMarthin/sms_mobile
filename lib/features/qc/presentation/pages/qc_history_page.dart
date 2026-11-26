@@ -1,8 +1,8 @@
 /*
-Tujuan: Riwayat inspeksi QC dengan filter tanggal, unit, divisi, dan hasil.
+Tujuan: Riwayat inspeksi QC dengan filter tanggal, unit, divisi, dan hasil dalam popup.
 Caller: QcTab.
 Dependensi: RemoteQcDataSource, AppColors, intl.
-Main Functions: QcHistoryPage.
+Main Functions: QcHistoryPage, _openFilters.
 Side Effects: HTTP GET riwayat QC dan foto bukti.
 */
 import 'package:flutter/material.dart';
@@ -95,16 +95,137 @@ class _QcHistoryPageState extends State<QcHistoryPage> {
     }
   }
 
-  Future<void> _pickDates() async {
-    final range = await showDateRangePicker(
+  Future<void> _openFilters() async {
+    var range = _range;
+    var unit = _unit;
+    var division = _division;
+    var result = _result;
+    final applied = await showModalBottomSheet<bool>(
       context: context,
-      firstDate: DateTime(2000),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
-      initialDateRange: _range,
-      helpText: 'Tanggal pemeriksaan',
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, updateSheet) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Filter riwayat QC',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Reset filter',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        icon: const Icon(Icons.filter_alt_off),
+                        onPressed: () => updateSheet(() {
+                          unit = null;
+                          division = null;
+                          result = null;
+                          final today = DateUtils.dateOnly(DateTime.now());
+                          range = DateTimeRange(start: today, end: today);
+                        }),
+                      ),
+                      IconButton(
+                        tooltip: 'Tutup filter',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(sheetContext),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                    ),
+                    icon: const Icon(Icons.date_range),
+                    label: Text(
+                      '${DateFormat('dd MMM yyyy').format(range.start)} - ${DateFormat('dd MMM yyyy').format(range.end)}',
+                    ),
+                    onPressed: () async {
+                      final selected = await showDateRangePicker(
+                        context: context,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime.now().add(const Duration(days: 365)),
+                        initialDateRange: range,
+                        helpText: 'Tanggal pemeriksaan',
+                        builder: (context, child) => Theme(
+                          data: Theme.of(context).copyWith(
+                            datePickerTheme: DatePickerTheme.of(context)
+                                .copyWith(
+                                  rangePickerHeaderHeadlineStyle: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                          ),
+                          child: child!,
+                        ),
+                      );
+                      if (selected != null && sheetContext.mounted) {
+                        updateSheet(() => range = selected);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  _filter(
+                    'Unit',
+                    unit,
+                    _units,
+                    (value) => updateSheet(() => unit = value),
+                  ),
+                  const SizedBox(height: 16),
+                  _filter(
+                    'Divisi',
+                    division,
+                    _divisions,
+                    (value) => updateSheet(() => division = value),
+                  ),
+                  const SizedBox(height: 16),
+                  _filter('Hasil', result, const [
+                    {'value': 'LOLOS', 'label': 'Lolos'},
+                    {'value': 'TIDAK_LOLOS', 'label': 'Tidak lolos'},
+                  ], (value) => updateSheet(() => result = value)),
+                  const SizedBox(height: 20),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                    ),
+                    onPressed: () => Navigator.pop(sheetContext, true),
+                    child: const Text('Terapkan'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
-    if (range == null || !mounted) return;
-    setState(() => _range = range);
+    if (applied != true || !mounted) return;
+    setState(() {
+      _range = range;
+      _unit = unit;
+      _division = division;
+      _result = result;
+    });
     await _load();
   }
 
@@ -281,36 +402,27 @@ class _QcHistoryPageState extends State<QcHistoryPage> {
     List<Map<String, dynamic>> options,
     ValueChanged<String?> change,
   ) {
-    return SizedBox(
-      width: 160,
-      child: DropdownButtonFormField<String>(
-        key: ValueKey('$label:$value'),
-        initialValue: value ?? '',
-        isExpanded: true,
-        decoration: InputDecoration(
-          labelText: label,
-          border: const OutlineInputBorder(),
-          contentPadding: const EdgeInsets.all(12),
-        ),
-        items: [
-          DropdownMenuItem(
-            value: '',
-            child: Text('Semua ${label.toLowerCase()}'),
-          ),
-          for (final option in options)
-            DropdownMenuItem(
-              value: '${option['value']}',
-              child: Text(
-                '${option['label']}',
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-        ],
-        onChanged: (v) {
-          change(v == '' ? null : v);
-          _load();
-        },
+    return DropdownButtonFormField<String>(
+      key: ValueKey('$label:$value'),
+      initialValue: value ?? '',
+      isExpanded: true,
+      decoration: InputDecoration(
+        labelText: label,
+        border: const OutlineInputBorder(),
+        contentPadding: const EdgeInsets.all(12),
       ),
+      items: [
+        DropdownMenuItem(
+          value: '',
+          child: Text('Semua ${label.toLowerCase()}'),
+        ),
+        for (final option in options)
+          DropdownMenuItem(
+            value: '${option['value']}',
+            child: Text('${option['label']}', overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: (value) => change(value == '' ? null : value),
     );
   }
 
@@ -436,69 +548,19 @@ class _QcHistoryPageState extends State<QcHistoryPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Riwayat QC')),
+    appBar: AppBar(
+      title: const Text('Riwayat QC'),
+      actions: [
+        IconButton(
+          tooltip: 'Filter riwayat QC',
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          onPressed: _openFilters,
+          icon: const Icon(Icons.filter_alt),
+        ),
+      ],
+    ),
     body: Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _pickDates,
-                      icon: const Icon(Icons.date_range),
-                      label: Text(
-                        '${DateFormat('dd MMM yyyy').format(_range.start)} - ${DateFormat('dd MMM yyyy').format(_range.end)}',
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Reset filter',
-                    icon: const Icon(Icons.filter_alt_off),
-                    onPressed: () {
-                      setState(() {
-                        _unit = null;
-                        _division = null;
-                        _result = null;
-                        final today = DateTime.now();
-                        _range = DateTimeRange(
-                          start: DateTime(today.year, today.month, today.day),
-                          end: DateTime(today.year, today.month, today.day),
-                        );
-                      });
-                      _load();
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 12,
-                children: [
-                  _filter(
-                    'Unit',
-                    _unit,
-                    _units,
-                    (v) => setState(() => _unit = v),
-                  ),
-                  _filter(
-                    'Divisi',
-                    _division,
-                    _divisions,
-                    (v) => setState(() => _division = v),
-                  ),
-                  _filter('Hasil', _result, const [
-                    {'value': 'LOLOS', 'label': 'Lolos'},
-                    {'value': 'TIDAK_LOLOS', 'label': 'Tidak lolos'},
-                  ], (v) => setState(() => _result = v)),
-                ],
-              ),
-            ],
-          ),
-        ),
         if (_error != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),

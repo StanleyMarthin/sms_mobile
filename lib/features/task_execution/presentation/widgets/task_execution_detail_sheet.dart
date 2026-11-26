@@ -25,6 +25,7 @@ class TaskExecutionDetailSheet extends StatelessWidget {
     this.planRemainingDuration,
     required this.actualStartTime,
     required this.actualFinishTime,
+    this.actualFinishLabel = 'Selesai',
     required this.actualDuration,
     this.actualWorkedTotal,
     required this.progress,
@@ -53,6 +54,7 @@ class TaskExecutionDetailSheet extends StatelessWidget {
   final String? planRemainingDuration;
   final String actualStartTime;
   final String actualFinishTime;
+  final String actualFinishLabel;
   final String actualDuration;
   final String? actualWorkedTotal;
   final double progress;
@@ -82,6 +84,7 @@ class TaskExecutionDetailSheet extends StatelessWidget {
     String? planRemainingDuration,
     required String actualStartTime,
     required String actualFinishTime,
+    String actualFinishLabel = 'Selesai',
     required String actualDuration,
     String? actualWorkedTotal,
     required double progress,
@@ -117,6 +120,7 @@ class TaskExecutionDetailSheet extends StatelessWidget {
         planRemainingDuration: planRemainingDuration,
         actualStartTime: actualStartTime,
         actualFinishTime: actualFinishTime,
+        actualFinishLabel: actualFinishLabel,
         actualDuration: actualDuration,
         actualWorkedTotal: actualWorkedTotal,
         progress: progress,
@@ -249,7 +253,7 @@ class TaskExecutionDetailSheet extends StatelessWidget {
 
                   _sectionHeader('AKTUAL'),
                   _row('Mulai', actualStartTime),
-                  _row('Selesai', actualFinishTime),
+                  _row(actualFinishLabel, actualFinishTime),
                   _row('Durasi Sesi', _sessionDurationText()),
                   if (actualWorkedTotal != null &&
                       actualWorkedTotal!.isNotEmpty)

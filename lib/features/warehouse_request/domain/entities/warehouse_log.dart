@@ -3,6 +3,8 @@ library;
 class WarehouseLog {
   WarehouseLog({
     required this.id,
+    this.canApprove = false,
+    this.availableActions = const [],
     required this.transactionType,
     required this.itemCategory,
     required this.itemName,
@@ -39,6 +41,8 @@ class WarehouseLog {
   });
 
   final String id;
+  final bool canApprove;
+  final List<String> availableActions;
   final String transactionType;
   final String itemCategory;
   final String itemName;

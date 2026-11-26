@@ -2,7 +2,7 @@
 Tujuan: Utilitas flow task execution untuk kalkulasi progress kumulatif, anchor tanggal submit, dan breakdown normal vs overtime.
 Caller: TaskExecutionSheet, unit test task execution, dan flow submit operator.
 Dependensi: material.dart, CountdownHelper.
-Main Functions: buildTaskDateTime, computeSessionHours, computeRealtimeProgressPercent, resolveSubmitStatus, splitWorkedHours.
+Main Functions: buildTaskDateTime, buildSessionFinishDateTime, computeSessionHours, computeRealtimeProgressPercent, resolveSubmitStatus, splitWorkedHours.
 Side Effects: Tidak ada; seluruh fungsi bersifat pure/in-memory.
 */
 import 'package:flutter/material.dart';
@@ -37,11 +37,37 @@ class TaskExecutionFlowHelper {
     );
   }
 
+  static DateTime buildSessionFinishDateTime({
+    required DateTime startedAt,
+    required TimeOfDay finishTime,
+    bool allowOvernight = false,
+    DateTime? referenceTime,
+  }) {
+    final anchor = allowOvernight && referenceTime != null
+        ? referenceTime
+        : startedAt;
+    final finish = DateTime(
+      anchor.year,
+      anchor.month,
+      anchor.day,
+      finishTime.hour,
+      finishTime.minute,
+    );
+    return finish;
+  }
+
   static double computeSessionHours({
     required TimeOfDay startTime,
     required TimeOfDay finishTime,
     required int breakDurationMinutes,
+    DateTime? startedAt,
+    DateTime? finishedAt,
   }) {
+    if (startedAt != null && finishedAt != null) {
+      final minutes =
+          finishedAt.difference(startedAt).inMinutes - breakDurationMinutes;
+      return minutes.clamp(0, double.maxFinite) / 60.0;
+    }
     final startMinutes = (startTime.hour * 60) + startTime.minute;
     var finishMinutes = (finishTime.hour * 60) + finishTime.minute;
     if (finishMinutes <= startMinutes) {

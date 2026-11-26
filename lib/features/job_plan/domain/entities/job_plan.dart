@@ -62,6 +62,11 @@ class JobPlan {
     this.progress = 0,
     this.totalActualHours = 0.0,
     this.monitoringHistory = const [],
+    this.executionSegments = const [],
+    this.activeSegmentStartedAt,
+    this.executionNote,
+    this.urgent = false,
+    this.availableActions = const [],
   });
 
   final String planId;
@@ -90,6 +95,11 @@ class JobPlan {
   final int? startMinute;
   final int? durationMinutes;
   final bool isOvertime;
+  final bool urgent;
+  final List<String> availableActions;
+
+  bool allowsAction(String action) =>
+      !readOnly && availableActions.contains(action);
   final String deadline;
   final String status;
   final String note;
@@ -117,6 +127,9 @@ class JobPlan {
   final int progress;
   final double totalActualHours;
   final List<JobPlanMonitoringEntry> monitoringHistory;
+  final List<JobPlanExecutionSegment> executionSegments;
+  final String? activeSegmentStartedAt;
+  final String? executionNote;
 
   String get id => planId;
 
@@ -230,18 +243,44 @@ class JobPlan {
       progress: progress,
       totalActualHours: totalActualHours,
       monitoringHistory: monitoringHistory,
+      executionSegments: executionSegments,
+      activeSegmentStartedAt: activeSegmentStartedAt,
+      executionNote: executionNote,
+      urgent: urgent,
+      availableActions: availableActions,
     );
   }
 
   static String _clockLabel(String? value) {
     final text = value?.trim() ?? '';
     if (text.isEmpty) return '';
+    final parsed = DateTime.tryParse(text)?.toLocal();
+    if (parsed != null) {
+      return '${parsed.hour.toString().padLeft(2, '0')}:${parsed.minute.toString().padLeft(2, '0')}';
+    }
     if (text.contains('T')) {
       final time = text.split('T').last;
       return time.length >= 5 ? time.substring(0, 5) : time;
     }
     return text.length >= 5 ? text.substring(0, 5) : text;
   }
+}
+
+class JobPlanExecutionSegment {
+  const JobPlanExecutionSegment({
+    required this.segmentId,
+    required this.startedAt,
+    required this.finishedAt,
+    required this.workedMinutes,
+    required this.breakMinutes,
+    required this.closeReason,
+  });
+  final String segmentId;
+  final String startedAt;
+  final String finishedAt;
+  final int workedMinutes;
+  final int breakMinutes;
+  final String closeReason;
 }
 
 class JobPlanMonitoringEntry {

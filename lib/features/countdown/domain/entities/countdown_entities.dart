@@ -137,6 +137,8 @@ class MasterPanelTrackingPanel {
 
 class MasterPanelTrackingPart {
   MasterPanelTrackingPart({
+    this.parentId,
+    this.parentName,
     required this.masterPanelId,
     required this.componentName,
     required this.panelName,
@@ -152,6 +154,8 @@ class MasterPanelTrackingPart {
   });
 
   final int masterPanelId;
+  final int? parentId;
+  final String? parentName;
   final String componentName;
   final String panelName;
   final String namePart;
@@ -232,11 +236,19 @@ class MasterPanelCountdownActivity {
     required this.id,
     required this.label,
     required this.status,
+    this.divisionId,
+    this.divisionName,
+    this.canOpen,
+    this.blockedReason,
   });
 
   final String id;
   final String label;
   final String status;
+  final int? divisionId;
+  final String? divisionName;
+  final bool? canOpen;
+  final String? blockedReason;
 }
 
 class MasterPanelPrActivity {
@@ -248,6 +260,10 @@ class MasterPanelPrActivity {
     required this.priority,
     required this.qty,
     this.targetDate,
+    this.divisionId,
+    this.divisionName,
+    this.canOpen,
+    this.blockedReason,
   });
 
   final String reqId;
@@ -257,6 +273,10 @@ class MasterPanelPrActivity {
   final String priority;
   final double qty;
   final String? targetDate;
+  final int? divisionId;
+  final String? divisionName;
+  final bool? canOpen;
+  final String? blockedReason;
 }
 
 class MasterPanelWoActivity {
@@ -265,12 +285,20 @@ class MasterPanelWoActivity {
     required this.woNumber,
     required this.status,
     required this.jobDetail,
+    this.divisionId,
+    this.divisionName,
+    this.canOpen,
+    this.blockedReason,
   });
 
   final String reqId;
   final String woNumber;
   final String status;
   final String jobDetail;
+  final int? divisionId;
+  final String? divisionName;
+  final bool? canOpen;
+  final String? blockedReason;
 }
 
 class MasterPanelWovActivity {
@@ -281,6 +309,10 @@ class MasterPanelWovActivity {
     required this.status,
     required this.vendorName,
     required this.itemName,
+    this.divisionId,
+    this.divisionName,
+    this.canOpen,
+    this.blockedReason,
   });
 
   final String reqId;
@@ -289,6 +321,10 @@ class MasterPanelWovActivity {
   final String? status;
   final String vendorName;
   final String itemName;
+  final int? divisionId;
+  final String? divisionName;
+  final bool? canOpen;
+  final String? blockedReason;
 }
 
 class CountdownCreateOptions {

@@ -2,7 +2,7 @@
 Tujuan: Service inbox notifikasi lokal untuk menyimpan, merge, dan navigasi item notifikasi mobile.
 Caller: FcmService, HomePage notification bell, NotificationsPage.
 Dependensi: FirebaseMessaging, SharedPreferences, AppSecureStorage, SessionManager.
-Main Functions: ensureLoaded, saveRemoteMessage, mergeRemoteItems, markAllRead, resolveRoute.
+Main Functions: ensureLoaded, saveRemoteMessage, mergeRemoteItems, markAllRead, clearAll, resolveRoute.
 Side Effects: Baca/tulis SharedPreferences dan notify listener UI.
 */
 import 'dart:convert';
@@ -23,6 +23,9 @@ class NotificationInboxService extends ChangeNotifier {
 
   List<NotificationItem> _items = [];
   String? _activeStorageKey;
+  Set<String> _clearedIds = {};
+  DateTime? _clearedThrough;
+  Future<void> _pending = Future<void>.value();
 
   List<NotificationItem> get items => List.unmodifiable(_items);
   int get unreadCount => _items.where((item) => !item.isRead).length;
@@ -32,10 +35,15 @@ class NotificationInboxService extends ChangeNotifier {
     await ensureLoaded();
   }
 
-  Future<void> ensureLoaded() async {
-    final storageKey = await _resolveStorageKey();
-    if (_activeStorageKey == storageKey && _items.isNotEmpty) return;
-    await _loadFromKey(storageKey);
+  Future<void> ensureLoaded() => _withLoadedInbox(() async {});
+
+  Future<void> _withLoadedInbox(Future<void> Function() update) {
+    final next = _pending.then((_) async {
+      await _loadFromKey(await _resolveStorageKey());
+      await update();
+    });
+    _pending = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return next;
   }
 
   Future<void> saveRemoteMessage(RemoteMessage message) async {
@@ -63,60 +71,72 @@ class NotificationInboxService extends ChangeNotifier {
     );
   }
 
-  Future<void> mergeRemoteItems(Iterable<NotificationItem> items) async {
-    await ensureLoaded();
+  Future<void> mergeRemoteItems(Iterable<NotificationItem> items) =>
+      _withLoadedInbox(() async {
+        final merged = <String, NotificationItem>{
+          for (final item in _items) item.id: item,
+        };
+        var changed = false;
 
-    final merged = <String, NotificationItem>{
-      for (final item in _items) item.id: item,
-    };
-    var changed = false;
+        for (final item in items) {
+          if (item.id.trim().isEmpty ||
+              _wasCleared(item, _clearedIds, _clearedThrough)) {
+            continue;
+          }
 
-    for (final item in items) {
-      if (item.id.trim().isEmpty) {
-        continue;
-      }
+          final existing = merged[item.id];
+          final next = existing == null
+              ? item
+              : item.copyWith(
+                  isRead: existing.isRead || item.isRead,
+                  targetRoute: existing.targetRoute == '/notifications'
+                      ? item.targetRoute
+                      : existing.targetRoute,
+                );
+          if (!_sameItem(existing, next)) {
+            changed = true;
+          }
+          merged[item.id] = next;
+        }
 
-      final existing = merged[item.id];
-      final next = existing == null
-          ? item
-          : item.copyWith(
-              isRead: existing.isRead || item.isRead,
-              targetRoute: existing.targetRoute == '/notifications'
-                  ? item.targetRoute
-                  : existing.targetRoute,
-            );
-      if (!_sameItem(existing, next)) {
-        changed = true;
-      }
-      merged[item.id] = next;
-    }
+        if (!changed) {
+          return;
+        }
 
-    if (!changed) {
-      return;
-    }
+        _items = merged.values.toList(growable: false)
+          ..sort((a, b) => _compareCreatedAtDesc(a.createdAt, b.createdAt));
+        await _persistCurrent();
+        notifyListeners();
+      });
 
-    _items = merged.values.toList(growable: false)
-      ..sort((a, b) => _compareCreatedAtDesc(a.createdAt, b.createdAt));
-    await _persistCurrent();
-    notifyListeners();
-  }
-
-  Future<void> markAllRead() async {
-    await ensureLoaded();
+  Future<void> markAllRead() => _withLoadedInbox(() async {
     if (_items.isEmpty || _items.every((item) => item.isRead)) return;
     _items = _items
         .map((item) => item.isRead ? item : item.copyWith(isRead: true))
         .toList(growable: false);
     await _persistCurrent();
     notifyListeners();
-  }
+  });
 
-  Future<void> clearAll() async {
-    await ensureLoaded();
+  Future<void> clearAll() => _withLoadedInbox(() async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _activeStorageKey!;
+    _clearedIds.addAll(_items.map((item) => item.id));
+    _clearedThrough = DateTime.now().toUtc();
+    if (!await prefs.setStringList(
+          '${key}_cleared_ids',
+          _clearedIds.toList(),
+        ) ||
+        !await prefs.setString(
+          '${key}_cleared_through',
+          _clearedThrough!.toIso8601String(),
+        )) {
+      throw StateError('Gagal menyimpan penghapusan notifikasi.');
+    }
     _items = [];
     await _persistCurrent();
     notifyListeners();
-  }
+  });
 
   static Future<void> persistBackgroundMessage(RemoteMessage message) async {
     final title = message.notification?.title?.trim();
@@ -126,9 +146,17 @@ class NotificationInboxService extends ChangeNotifier {
     }
 
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final key = await _resolveStorageKeyStatic(prefs);
     final raw = prefs.getString(key);
-    final decoded = _decodeItems(raw);
+    final clearedIds = (prefs.getStringList('${key}_cleared_ids') ?? [])
+        .toSet();
+    final clearedThrough = DateTime.tryParse(
+      prefs.getString('${key}_cleared_through') ?? '',
+    );
+    final decoded = _decodeItems(
+      raw,
+    ).where((item) => !_wasCleared(item, clearedIds, clearedThrough)).toList();
     final data = Map<String, dynamic>.from(message.data);
     final item = _itemFromPayload(
       id: _buildMessageId(
@@ -143,6 +171,7 @@ class NotificationInboxService extends ChangeNotifier {
       createdAt: message.sentTime ?? DateTime.now(),
       data: data,
     );
+    if (_wasCleared(item, clearedIds, clearedThrough)) return;
     final exists = decoded.any((entry) => entry.id == item.id);
     if (exists) return;
     decoded.insert(0, item);
@@ -168,6 +197,11 @@ class NotificationInboxService extends ChangeNotifier {
           : '/work-orders?woId=${Uri.encodeComponent(woId)}';
     }
     if (module.contains('job_plan')) {
+      final stage = '${data['approvalState'] ?? data['approval_state'] ?? ''}'
+          .trim().toUpperCase();
+      if ({'DIVISION_REVIEW', 'UNIT_REVIEW', 'MANAGEMENT_REVIEW'}.contains(stage)) {
+        return '/plans/approval';
+      }
       return '/plans';
     }
     if (module == 'qc' || module.contains('qc')) {
@@ -196,20 +230,28 @@ class NotificationInboxService extends ChangeNotifier {
     return '/notifications';
   }
 
-  Future<void> _upsertItem(NotificationItem item) async {
-    await ensureLoaded();
+  Future<void> _upsertItem(NotificationItem item) => _withLoadedInbox(() async {
+    if (_wasCleared(item, _clearedIds, _clearedThrough)) return;
     final exists = _items.any((entry) => entry.id == item.id);
     if (exists) return;
     _items = [item, ..._items];
     await _persistCurrent();
     notifyListeners();
-  }
+  });
 
   Future<void> _loadFromKey(String key) async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     _activeStorageKey = key;
-    _items = _decodeItems(prefs.getString(key))
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    _clearedIds = (prefs.getStringList('${key}_cleared_ids') ?? []).toSet();
+    _clearedThrough = DateTime.tryParse(
+      prefs.getString('${key}_cleared_through') ?? '',
+    );
+    _items =
+        _decodeItems(prefs.getString(key))
+            .where((item) => !_wasCleared(item, _clearedIds, _clearedThrough))
+            .toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     notifyListeners();
   }
 
@@ -228,10 +270,18 @@ class NotificationInboxService extends ChangeNotifier {
   }
 
   static Future<String> _resolveStorageKeyStatic(dynamic storage) async {
-    final userId = ((await storage.read(key: SessionManager.keyUserId)) ?? '')
-        .trim();
+    final userId =
+        ((storage is SharedPreferences
+                    ? storage.getString(SessionManager.keyUserId)
+                    : await storage.read(key: SessionManager.keyUserId)) ??
+                '')
+            .trim();
     final employeeId =
-        ((await storage.read(key: SessionManager.keyEmployeeId)) ?? '').trim();
+        ((storage is SharedPreferences
+                    ? storage.getString(SessionManager.keyEmployeeId)
+                    : await storage.read(key: SessionManager.keyEmployeeId)) ??
+                '')
+            .trim();
     final suffix = userId.isNotEmpty
         ? userId
         : employeeId.isNotEmpty
@@ -254,6 +304,20 @@ class NotificationInboxService extends ChangeNotifier {
     }
   }
 
+  static bool _wasCleared(
+    NotificationItem item,
+    Set<String> ids,
+    DateTime? through,
+  ) {
+    if (ids.contains(item.id)) return true;
+    final createdAt = DateTime.tryParse(item.createdAt);
+    // Tanggal server tanpa zona hanya memakai ID agar notifikasi baru tidak ikut hilang.
+    return through != null &&
+        createdAt != null &&
+        createdAt.isUtc &&
+        !createdAt.isAfter(through);
+  }
+
   static NotificationItem _itemFromPayload({
     required String id,
     required String title,
@@ -266,7 +330,7 @@ class NotificationInboxService extends ChangeNotifier {
       title: title,
       body: body,
       isRead: false,
-      createdAt: createdAt.toIso8601String(),
+      createdAt: createdAt.toUtc().toIso8601String(),
       targetRoute: resolveRoute(data),
     );
   }

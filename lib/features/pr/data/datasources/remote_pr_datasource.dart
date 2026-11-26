@@ -40,6 +40,7 @@ class RemotePrDataSource {
     final response = await apiClient.get(
       ApiEndpoints.pr,
       queryParameters: {
+        'userId': _userId,
         'accTracking': accTracking,
         'status': status,
         'page': page,
@@ -68,7 +69,10 @@ class RemotePrDataSource {
 
   /// Fetches PR detail including all items.
   Future<PRHeader> getPrDetail(String reqId) async {
-    final response = await apiClient.get(ApiEndpoints.prDetail(reqId));
+    final response = await apiClient.get(
+      ApiEndpoints.prDetail(reqId),
+      queryParameters: {'userId': _userId},
+    );
     final rawData = response.data;
     if (rawData is Map<String, dynamic>) {
       return PRHeader.fromJson(rawData);

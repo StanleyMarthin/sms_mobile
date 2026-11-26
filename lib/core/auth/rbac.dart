@@ -1,3 +1,10 @@
+/*
+Tujuan: Memetakan permission backend ke aksi dan route mobile tanpa grant dari nama role.
+Caller: Guard, router, menu dan fitur mobile.
+Dependensi: SessionManager dan service locator.
+Main Functions: hasPermission, getPermissions, canOpenMobileRoute; UserRole untuk presentasi.
+Side Effects: Membaca snapshot session, tanpa HTTP atau DB write.
+*/
 import '../di/injection.dart';
 import '../session/session_manager.dart';
 
@@ -91,124 +98,6 @@ enum Permission {
   dashboardMechanic,
 }
 
-Map<String, Set<Permission>> rolePermissions = {
-  'pm': {
-    Permission.jobPlanCreate,
-    Permission.jobPlanReview,
-    Permission.jobPlanUpdate,
-    Permission.woApprovePm,
-    Permission.woReject,
-    Permission.woExtensionApprove,
-    Permission.woView,
-    Permission.qcView,
-    Permission.qcSubmit,
-    Permission.qcValidate,
-    Permission.taskView,
-    Permission.taskAssign,
-    Permission.taskCheckpoint,
-    Permission.unitsView,
-    Permission.countdownView,
-    Permission.countdownDetailView,
-    Permission.countdownSubmitApproval,
-    Permission.monitoringView,
-    Permission.notificationsView,
-    Permission.prView,
-    Permission.prApprove,
-    Permission.prReject,
-    Permission.wovView,
-    Permission.wovApprove,
-    Permission.wovReject,
-    Permission.wovUpdate,
-    Permission.profileView,
-    Permission.unitCatalogView,
-    Permission.unitCatalogSurvey,
-    Permission.unitCatalogCreateJobdesc,
-    Permission.dashboardKd,
-  },
-  'adv': {
-    Permission.jobPlanReview,
-    Permission.woApproveAdvisor,
-    Permission.woReject,
-    Permission.woView,
-    Permission.qcView,
-    Permission.qcSubmit,
-    Permission.qcValidate,
-    Permission.taskView,
-    Permission.taskCheckpoint,
-    Permission.monitoringView,
-    Permission.notificationsView,
-    Permission.prView,
-    Permission.prApprove,
-    Permission.prReject,
-    Permission.wovView,
-    Permission.wovApprove,
-    Permission.wovReject,
-    Permission.profileView,
-    Permission.dashboardKd,
-  },
-  'kd': {
-    Permission.jobPlanCreate,
-    Permission.jobPlanUpdate,
-    Permission.woCreate,
-    Permission.woExtensionRequest,
-    Permission.woView,
-    Permission.qcView,
-    Permission.qcSubmit,
-    Permission.taskView,
-    Permission.taskAssign,
-    Permission.taskCheckpoint,
-    Permission.unitsView,
-    Permission.countdownView,
-    Permission.countdownDetailView,
-    Permission.countdownMarkQcReady,
-    Permission.countdownRequestRevision,
-    Permission.warehouseApprove,
-    Permission.warehouseLogsView,
-    Permission.notificationsView,
-    Permission.prView,
-    Permission.prCreate,
-    Permission.wovView,
-    Permission.wovCreate,
-    Permission.profileView,
-    Permission.unitCatalogView,
-    Permission.unitCatalogSurvey,
-    Permission.unitCatalogCreateJobdesc,
-    Permission.dashboardKd,
-  },
-  'warehouse': {
-    Permission.warehouseApprove,
-    Permission.warehouseLogsView,
-    Permission.notificationsView,
-    Permission.profileView,
-    Permission.dashboardKd,
-  },
-  'warehouse_staff': {
-    Permission.warehouseLogsView,
-    Permission.notificationsView,
-    Permission.profileView,
-    Permission.dashboardKd,
-  },
-  'ppic': {
-    Permission.warehouseApprove,
-    Permission.warehouseLogsView,
-    Permission.notificationsView,
-    Permission.profileView,
-    Permission.dashboardKd,
-  },
-  'op': {
-    Permission.taskExecute,
-    Permission.taskView,
-    Permission.taskCheckpoint,
-    Permission.warehouseRequest,
-    Permission.warehouseLogsView,
-    Permission.notificationsView,
-    Permission.profileView,
-    Permission.unitCatalogView,
-    Permission.unitCatalogSurvey,
-    Permission.dashboardMechanic,
-  },
-};
-
 Map<Permission, List<String>> _permissionCodeMap = {
   Permission.jobPlanCreate: [Perms.jobPlanCreate],
   Permission.jobPlanReview: [Perms.jobPlanReview],
@@ -246,13 +135,7 @@ Map<Permission, List<String>> _permissionCodeMap = {
     Perms.vendorUpdateStatus,
     Perms.vendorReceive,
   ],
-  Permission.taskExecute: [
-    Perms.taskExecute,
-    Perms.taskSubmit,
-    Perms.taskPending,
-    Perms.taskBreak,
-    Perms.uploadTicket,
-  ],
+  Permission.taskExecute: [Perms.taskExecute],
   Permission.taskView: [Perms.taskView],
   Permission.taskAssign: [Perms.taskAssign],
   Permission.taskCheckpoint: [Perms.taskCheckpoint],
@@ -289,25 +172,6 @@ String _normalizeRole(String value) {
   return value.trim().toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
 }
 
-String _canonicalLegacyRole(String? role) {
-  return switch (_normalizeRole(role ?? '')) {
-    'admin' ||
-    'mis' ||
-    'manager_produksi' ||
-    'manager_operational' ||
-    'mp' ||
-    'pm' => 'pm',
-    'kp' || 'kepala_produksi' || 'kepala_project' => 'pm',
-    'adv' || 'advisor' => 'adv',
-    'kd' || 'ketua_divisi' || 'kepala_divisi' => 'kd',
-    'team_lapangan' || 'op' => 'op',
-    'kepala_gudang' || 'admin_gudang' || 'gudang' => 'warehouse',
-    'gudang_tools' || 'gudang_sparepart' || 'gudang_bahan' => 'warehouse_staff',
-    'ppic' || 'ppc' || 'manager_gudang' => 'ppic',
-    _ => _normalizeRole(role ?? ''),
-  };
-}
-
 bool _sessionHasPermission(SessionManager session, Permission permission) {
   if (!session.mobileEnabled) {
     return false;
@@ -315,46 +179,15 @@ bool _sessionHasPermission(SessionManager session, Permission permission) {
 
   switch (permission) {
     case Permission.dashboardMechanic:
-      return session.isFieldExecution;
+      return session.isFieldExecution &&
+          session.hasAnyPerm([
+            Perms.taskExecute,
+            Perms.taskSubmit,
+            Perms.taskPending,
+            Perms.taskBreak,
+          ]);
     case Permission.dashboardKd:
-      return !session.isFieldExecution &&
-          session.mobileEnabled &&
-          (session.permissions.isNotEmpty ||
-              session.isGlobalAccess ||
-              session.isDivisionAccess ||
-              session.isUnitAccess ||
-              session.isWarehouseAccess);
-    case Permission.woApproveAdvisor:
-      return session.isAdvisorAccess &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
-    case Permission.woApprovePm:
-      return (session.isKpAccess || session.isGlobalAccess) &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
-    case Permission.woCreate:
-      return session.isKdAccess &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
-    case Permission.woExtensionRequest:
-      return session.isKdAccess &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
-    case Permission.woExtensionApprove:
-      return (session.isKpAccess || session.isGlobalAccess) &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
-    case Permission.countdownSubmitApproval:
-      return (session.isKpAccess || session.isGlobalAccess) &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
-    case Permission.countdownMarkQcReady:
-    case Permission.countdownRequestRevision:
-      return session.isKdAccess &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
-    case Permission.prApprove:
-    case Permission.prReject:
-      return !session.isFieldExecution &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
-    case Permission.wovApprove:
-    case Permission.wovReject:
-    case Permission.wovUpdate:
-      return !session.isFieldExecution &&
-          session.hasAnyPerm(_permissionCodeMap[permission] ?? []);
+      return !session.isFieldExecution && session.permissions.isNotEmpty;
     default:
       final codes = _permissionCodeMap[permission];
       if (codes == null || codes.isEmpty) return false;
@@ -362,22 +195,12 @@ bool _sessionHasPermission(SessionManager session, Permission permission) {
   }
 }
 
-bool _legacyHasPermission(String? role, Permission permission) {
-  return _legacyPermissionsForRole(role).contains(permission);
-}
-
-Set<Permission> _legacyPermissionsForRole(String? role) {
-  if (role == null || role.trim().isEmpty) return {};
-  final normalized = _canonicalLegacyRole(role);
-  return rolePermissions[normalized] ?? {};
-}
-
 bool hasPermission(String? role, Permission permission) {
   final session = _trySession();
   if (session != null) {
     return _sessionHasPermission(session, permission);
   }
-  return _legacyHasPermission(role, permission);
+  return false;
 }
 
 Set<Permission> getPermissions(String? role) {
@@ -387,5 +210,88 @@ Set<Permission> getPermissions(String? role) {
         .where((permission) => _sessionHasPermission(session, permission))
         .toSet();
   }
-  return _legacyPermissionsForRole(role);
+  return {};
+}
+
+bool canOpenMobileRoute(SessionManager session, String route) {
+  if (!session.mobileEnabled) return false;
+  final path = Uri.parse(route).path;
+  if (path == '/home' || path == '/dashboard') return true;
+  final codes = switch (path) {
+    '/tasks' || '/overtime' || '/alarm' => [
+      Perms.taskView,
+      Perms.taskExecute,
+      Perms.taskSubmit,
+      Perms.taskPending,
+      Perms.taskBreak,
+    ],
+    '/plans' || '/job-plans/v2' => [
+      Perms.jobPlanCreate,
+      Perms.jobPlanReview,
+      Perms.jobPlanUpdate,
+      Perms.taskView,
+      Perms.monitoringView,
+      Perms.monitoringDetail,
+      Perms.taskCheckpoint,
+    ],
+    '/plans/create' || '/job-plans/v2/create' => [Perms.jobPlanCreate],
+    '/plans/approval' || '/job-plans/v2/approval' => [Perms.jobPlanReview],
+    '/plans/validation' || '/job-plans/v2/validation' => [Perms.taskCheckpoint],
+    '/plans/monitoring' || '/job-plans/v2/monitoring' => [
+      Perms.monitoringView,
+      Perms.monitoringDetail,
+      Perms.taskCheckpoint,
+      Perms.taskView,
+    ],
+    '/countdown' => [Perms.countdownView, Perms.countdownDetailView],
+    '/unit-preparation' => [Perms.unitCatalogView],
+    '/monitoring' => [Perms.monitoringView, Perms.monitoringDetail],
+    '/qc' || '/qc/v2' => [Perms.qcView, Perms.qcSubmit, Perms.qcValidate],
+    '/work-orders' => [
+      Perms.woView,
+      Perms.woCreate,
+      Perms.woApprove,
+      Perms.woApproveAdvisor,
+      Perms.woApprovePm,
+      Perms.woReject,
+      Perms.woExtensionRequest,
+      Perms.woExtensionApprove,
+    ],
+    '/warehouse' => [
+      Perms.warehouseView,
+      Perms.warehouseRequest,
+      Perms.warehouseApprove,
+      Perms.warehouseReady,
+      Perms.warehouseIssue,
+      Perms.warehouseReturn,
+      Perms.warehouseStockCardView,
+    ],
+    '/pr' => [Perms.prView, Perms.prCreate, Perms.prApprove],
+    '/wov' => [
+      Perms.vendorView,
+      Perms.vendorCreate,
+      Perms.wovCreate,
+      Perms.vendorApprove,
+      Perms.wovUpdate,
+      Perms.vendorUpdateStatus,
+      Perms.vendorReceive,
+    ],
+    '/notifications' => [Perms.notificationsView],
+    '/profile' => [Perms.profileView],
+    _ =>
+      path.startsWith('/job-plan/')
+          ? [
+              Perms.taskView,
+              Perms.taskExecute,
+              Perms.taskSubmit,
+              Perms.jobPlanCreate,
+              Perms.jobPlanReview,
+              Perms.jobPlanUpdate,
+              Perms.monitoringView,
+              Perms.monitoringDetail,
+              Perms.taskCheckpoint,
+            ]
+          : <String>[],
+  };
+  return session.hasAnyPerm(codes);
 }

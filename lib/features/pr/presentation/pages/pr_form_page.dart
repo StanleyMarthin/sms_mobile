@@ -1,5 +1,8 @@
-// Form create Purchase Request — mengikuti pola wo_create_page.dart.
-// Dynamic items list (tambah/hapus), upload foto opsional per item.
+// Tujuan: Form Purchase Request dengan referensi unit dan status pemuatan yang jelas.
+// Caller: PrPage dan route tambah PR.
+// Dependensi: ApiClient, SessionManager, RemotePrDataSource, UploadService.
+// Main Functions: PrFormPage, _loadCars, _submit.
+// Side Effects: HTTP referensi, unggah foto, dan simpan PR saat diajukan.
 
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -15,6 +18,8 @@ import '../../../../core/session/session_manager.dart';
 import '../../../../core/services/upload_service.dart';
 import '../../data/datasources/remote_pr_datasource.dart';
 import '../../data/models/pr_item.dart';
+import '../../../countdown/domain/entities/countdown_entities.dart';
+import '../widgets/pr_master_part_picker.dart';
 
 class PrFormPage extends StatefulWidget {
   const PrFormPage({super.key});
@@ -25,11 +30,11 @@ class PrFormPage extends StatefulWidget {
 // ── Item row data holder ───────────────────────────────────────
 
 class _ItemRow {
+  MasterPanelTrackingPart? part;
   final nameCtrl = TextEditingController();
   final descCtrl = TextEditingController();
   final qtyCtrl = TextEditingController();
   final uomCtrl = TextEditingController(text: 'Pcs');
-  String originType = 'LOKAL';
 
   String? localPhotoPath;
   String? uploadedPhotoUrl;
@@ -42,14 +47,13 @@ class _ItemRow {
     uomCtrl.dispose();
   }
 
-  bool get isValid => nameCtrl.text.trim().isNotEmpty;
+  bool get isValid => part != null;
 
   PRItem toItem() => PRItem(
     id: '',
     prId: '',
-    itemName: nameCtrl.text.trim(),
+    itemName: part!.namePart,
     description: descCtrl.text.trim().isNotEmpty ? descCtrl.text.trim() : null,
-    originType: originType,
     qty: double.tryParse(qtyCtrl.text.trim()),
     uom: uomCtrl.text.trim().isNotEmpty ? uomCtrl.text.trim() : null,
     photoUrl: uploadedPhotoUrl,
@@ -67,6 +71,8 @@ class _PrFormPageState extends State<PrFormPage> {
   DateTime? _targetDate;
   String _priority = 'NORMAL';
   List<Map<String, dynamic>> _cars = [];
+  bool _loadingCars = true;
+  String? _carsError;
   List<Map<String, dynamic>> _divisions = [];
   bool _lockDivisionToOwn = false;
 
@@ -88,13 +94,22 @@ class _PrFormPageState extends State<PrFormPage> {
   }
 
   bool _shouldLockDivision(SessionManager session) {
-    return session.isKdAccess || session.isKpAccess;
+    return session.scopeBasis == 'SELF_ONLY' ||
+        (session.scopeBasis == 'OWN_DIVISION' &&
+            session.managedDivisionIds.length <= 1);
   }
 
   List<Map<String, dynamic>> _resolveDivisionOptions(
     List<Map<String, dynamic>> source,
   ) {
-    if (!_lockDivisionToOwn) return source;
+    final session = sl<SessionManager>();
+    if (!_lockDivisionToOwn) {
+      return session.scopeBasis == 'OWN_DIVISION'
+          ? source
+                .where((row) => session.canAccessDivision('${row['id']}'))
+                .toList()
+          : source;
+    }
     final ownId = _divisionId;
     final ownName = _divisionName?.trim();
     final filtered = source.where((division) {
@@ -114,6 +129,10 @@ class _PrFormPageState extends State<PrFormPage> {
   }
 
   Future<void> _loadCars() async {
+    setState(() {
+      _loadingCars = true;
+      _carsError = null;
+    });
     try {
       final res = await sl<ApiClient>().get(ApiEndpoints.jobPlanDropdowns);
       final data = res.data['data'] ?? res.data;
@@ -137,7 +156,18 @@ class _PrFormPageState extends State<PrFormPage> {
           }
         });
       }
-    } catch (_) {}
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _carsError = friendlyMessage(
+            error,
+            fallback: 'Unit belum bisa dimuat.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingCars = false);
+    }
   }
 
   @override
@@ -156,7 +186,7 @@ class _PrFormPageState extends State<PrFormPage> {
     }
     final valid = _items.where((r) => r.isValid).toList();
     if (valid.isEmpty) {
-      _snack('Minimal satu item dengan nama', isError: true);
+      _snack('Pilih sparepart dari master data unit.', isError: true);
       return;
     }
 
@@ -194,6 +224,12 @@ class _PrFormPageState extends State<PrFormPage> {
 
       await _ds.createPr(
         carId: _carId!,
+        masterPanelId:
+            valid.every(
+              (r) => r.part!.masterPanelId == valid.first.part!.masterPanelId,
+            )
+            ? valid.first.part!.masterPanelId
+            : null,
         carName: _carName,
         divisionId: _divisionId,
         divisionName: _divisionName?.isNotEmpty == true ? _divisionName : null,
@@ -252,9 +288,7 @@ class _PrFormPageState extends State<PrFormPage> {
         ),
       ),
       body: _isSubmitting
-          ? Center(
-              child: CircularProgressIndicator(color: AppColors.gold),
-            )
+          ? Center(child: CircularProgressIndicator(color: AppColors.gold))
           : Column(
               children: [
                 Expanded(
@@ -367,21 +401,35 @@ class _PrFormPageState extends State<PrFormPage> {
   );
 
   Widget _carPicker() {
+    if (_carsError != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_carsError!, style: TextStyle(color: AppColors.textMuted)),
+          TextButton.icon(
+            onPressed: _loadCars,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Coba lagi'),
+          ),
+        ],
+      );
+    }
     return _inputDecor(
       DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: _carId,
           hint: Text(
-            _cars.isEmpty ? 'Memuat unit...' : 'Pilih Unit Kendaraan',
+            _loadingCars
+                ? 'Memuat unit...'
+                : _cars.isEmpty
+                ? 'Tidak ada unit yang dapat dipilih'
+                : 'Pilih Unit Kendaraan',
             style: TextStyle(color: AppColors.textDisabled, fontSize: 13),
           ),
           isExpanded: true,
           dropdownColor: AppColors.surfaceCard,
           style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
-          icon: Icon(
-            Icons.arrow_drop_down_rounded,
-            color: AppColors.textMuted,
-          ),
+          icon: Icon(Icons.arrow_drop_down_rounded, color: AppColors.textMuted),
           padding: EdgeInsets.symmetric(horizontal: 14, vertical: 2),
           items: _cars.map((c) {
             final String unitName = c['unit_name']?.toString() ?? '-';
@@ -404,6 +452,10 @@ class _PrFormPageState extends State<PrFormPage> {
             setState(() {
               _carId = v;
               _carName = c['unit_name'] as String;
+              for (final row in _items) {
+                row.part = null;
+                row.nameCtrl.clear();
+              }
             });
           },
         ),
@@ -425,10 +477,7 @@ class _PrFormPageState extends State<PrFormPage> {
           style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
           icon: _lockDivisionToOwn
               ? SizedBox.shrink()
-              : Icon(
-                  Icons.arrow_drop_down_rounded,
-                  color: AppColors.textMuted,
-                ),
+              : Icon(Icons.arrow_drop_down_rounded, color: AppColors.textMuted),
           padding: EdgeInsets.symmetric(horizontal: 14, vertical: 2),
           items: _divisions
               .map(
@@ -460,8 +509,7 @@ class _PrFormPageState extends State<PrFormPage> {
       onTap: () async {
         final d = await showDatePicker(
           context: context,
-          initialDate:
-              _targetDate ?? DateTime.now().add(Duration(days: 1)),
+          initialDate: _targetDate ?? DateTime.now().add(Duration(days: 1)),
           firstDate: DateTime.now(),
           lastDate: DateTime.now().add(Duration(days: 365)),
         );
@@ -508,10 +556,7 @@ class _PrFormPageState extends State<PrFormPage> {
           isExpanded: true,
           dropdownColor: AppColors.surfaceCard,
           style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
-          icon: Icon(
-            Icons.arrow_drop_down_rounded,
-            color: AppColors.textMuted,
-          ),
+          icon: Icon(Icons.arrow_drop_down_rounded, color: AppColors.textMuted),
           padding: EdgeInsets.symmetric(horizontal: 14, vertical: 2),
           items: [
             DropdownMenuItem(value: 'NORMAL', child: Text('Normal')),
@@ -543,10 +588,7 @@ class _PrFormPageState extends State<PrFormPage> {
             child: Row(
               children: [
                 Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: AppColors.gold.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(999),
@@ -580,10 +622,36 @@ class _PrFormPageState extends State<PrFormPage> {
             padding: EdgeInsets.fromLTRB(14, 8, 14, 14),
             child: Column(
               children: [
-                _inputField(
-                  'Nama Sparepart / Barang *',
-                  r.nameCtrl,
-                  icon: Icons.inventory_2_outlined,
+                _inputDecor(
+                  TextField(
+                    key: ValueKey('pr-master-name-$idx'),
+                    controller: r.nameCtrl,
+                    readOnly: true,
+                    decoration: const InputDecoration(
+                      hintText: 'Pilih sparepart dari master data',
+                      prefixIcon: Icon(Icons.search),
+                      border: InputBorder.none,
+                    ),
+                    onTap: _carId == null
+                        ? () => _snack(
+                            'Pilih unit terlebih dahulu',
+                            isError: true,
+                          )
+                        : () async {
+                            final unitId = _carId!;
+                            final part = await PrMasterPartPicker.show(
+                              context,
+                              unitId,
+                            );
+                            if (!mounted || _carId != unitId || part == null) {
+                              return;
+                            }
+                            setState(() {
+                              r.part = part;
+                              r.nameCtrl.text = part.namePart;
+                            });
+                          },
+                  ),
                 ),
                 SizedBox(height: 10),
                 _inputField(
@@ -613,33 +681,6 @@ class _PrFormPageState extends State<PrFormPage> {
                       ),
                     ),
                   ],
-                ),
-                SizedBox(height: 10),
-                _inputDecor(
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: r.originType,
-                      isExpanded: true,
-                      dropdownColor: AppColors.surfaceCard,
-                      style: TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 13,
-                      ),
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 2,
-                      ),
-                      items: [
-                        DropdownMenuItem(value: 'LOKAL', child: Text('Lokal')),
-                        DropdownMenuItem(
-                          value: 'LN',
-                          child: Text('Import (LN)'),
-                        ),
-                      ],
-                      onChanged: (v) =>
-                          setState(() => r.originType = v ?? 'LOKAL'),
-                    ),
-                  ),
                 ),
                 SizedBox(height: 10),
                 _photoPicker(idx, r),

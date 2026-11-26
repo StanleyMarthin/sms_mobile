@@ -46,6 +46,105 @@ TaskEntity _buildTaskEntity({
 }
 
 void main() {
+  test(
+    'management task view keeps the reported percentage after labor validation',
+    () {
+      final model = ViewTaskModel.fromJson({
+        'planDailyId': 'manual-view',
+        'status': 'PROSES',
+        'submittedProgressPercent': 80,
+        'executionState': 'FINISHED_PENDING_VALIDATION',
+        'division': <String, dynamic>{},
+        'unit': <String, dynamic>{},
+        'employee': <String, dynamic>{},
+        'task': {
+          'targetHoursRevised': 10,
+          'remainingHours': 9,
+          'totalActualHours': 1,
+        },
+        'finalValidations': [
+          {
+            'role': 'KD',
+            'name': 'Ketua Divisi',
+            'time': '2026-10-31T09:00:00+07:00',
+          },
+        ],
+      });
+      expect(model.toEntity().progressPercent, 80);
+      expect(model.toEntity().isV2Plan, isTrue);
+      expect(
+        ViewTaskModel.fromJson(model.toJson()).toEntity().isV2Plan,
+        isTrue,
+      );
+      expect(
+        ViewTaskModel.fromJson(model.toJson()).toEntity().progressPercent,
+        80,
+      );
+    },
+  );
+  test(
+    'V2 work duration sums closed segments and active time without counting paused gaps',
+    () {
+      for (final state in ['RUNNING', 'HOLD', 'FINISHED_PENDING_VALIDATION']) {
+        final task = TaskModel.fromJson({
+          'planId': 'duration',
+          'approvalState': 'APPROVED',
+          'executionState': state,
+          'accumulatedMinutes': 60,
+          'startedAt': DateTime.now()
+              .subtract(const Duration(hours: 3))
+              .toIso8601String(),
+          'activeSegmentStartedAt': DateTime.now()
+              .subtract(const Duration(minutes: 30))
+              .toIso8601String(),
+        }).toEntity();
+        expect(
+          task.executionWorkedHours,
+          closeTo(state == 'RUNNING' ? 1.5 : 1, 0.01),
+        );
+      }
+    },
+  );
+  test(
+    'V2 paused or resumed tasks remain actionable after a closed segment and monitoring',
+    () {
+      for (final state in ['HOLD', 'RUNNING', 'FINISHED_PENDING_VALIDATION']) {
+        final task = TaskModel.fromTaskApiJson({
+          'planDailyId': 'pd-v2',
+          'coreId': 'core-v2',
+          'approvalState': 'APPROVED',
+          'executionState': state,
+          'ledgerState': 'MATERIALIZED',
+          'projectionReady': true,
+          'version': 9,
+          'status': 'PROSES',
+          'submittedProgressPercent': 80,
+          'hasMonitoringRecord': true,
+          'completedAt': '2026-10-30T09:00:00+07:00',
+          'startedAt': '2026-10-30T08:00:00+07:00',
+        }).toEntity();
+        expect(task.isMonitoringLocked, state == 'FINISHED_PENDING_VALIDATION');
+        expect(task.canResume, state == 'HOLD');
+        expect(task.isInProgress, state == 'RUNNING');
+      }
+    },
+  );
+  test(
+    'labor validation of partial progress closes the session without sending job to QC',
+    () {
+      final task = TaskModel.fromJson({
+        'planId': 'partial',
+        'approvalState': 'APPROVED',
+        'executionState': 'VALIDATED',
+        'ledgerState': 'FINALIZED',
+        'submittedProgressPercent': 80,
+        'status': 'ONPROGRESS',
+      }).toEntity();
+      expect(task.isCompleted, isFalse);
+      expect(task.mobileExecutionLabel, 'Sesi ditutup');
+      expect(task.isMonitoringLocked, isTrue);
+    },
+  );
   group('TaskEntity operator gating', () {
     test('closed execution session is locked and cannot start again', () {
       final entity = _buildTaskEntity(

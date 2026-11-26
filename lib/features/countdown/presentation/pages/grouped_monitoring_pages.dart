@@ -1,5 +1,5 @@
 /*
-Tujuan: Halaman monitoring Countdown berjenjang Unit, Divisi, Section, Jobdesc, dan Tracking Master Panel.
+Tujuan: Halaman monitoring Countdown berjenjang Unit, Divisi, Section, dan Jobdesc.
 Caller: CountdownPage setelah user memilih unit.
 Dependensi: CountdownRepository, JobPlanRepository, SessionManager, AppColors, Countdown widgets.
 Main Functions: GroupedUnitMonitoringPage, GroupedDivisionPage, GroupedSectionPage.
@@ -19,10 +19,6 @@ import '../../../../core/utils/snackbar_helper.dart';
 import '../utils/countdown_helper.dart';
 import '../widgets/countdown_shared.dart';
 import '../widgets/countdown_detail_sheet.dart';
-import 'master_panel_tracking_view.dart';
-
-const countdownPanelModeLabel = 'Panel';
-const countdownOperationalModeLabel = 'Countdown';
 
 class GroupedUnitMonitoringPage extends StatefulWidget {
   const GroupedUnitMonitoringPage({
@@ -51,19 +47,13 @@ class GroupedUnitMonitoringPage extends StatefulWidget {
 
 class _GroupedUnitMonitoringPageState extends State<GroupedUnitMonitoringPage> {
   bool _isLoading = false;
-  bool _trackingMode = true;
   List<CountdownDivision> _divisions = [];
 
   @override
   void initState() {
     super.initState();
-  }
-
-  void _showDivisionMode() {
-    setState(() => _trackingMode = false);
-    if (_divisions.isEmpty && !_isLoading) {
-      _loadData();
-    }
+    _isLoading = true;
+    _loadData();
   }
 
   Future<void> _loadData() async {
@@ -94,24 +84,7 @@ class _GroupedUnitMonitoringPageState extends State<GroupedUnitMonitoringPage> {
         backgroundColor: AppColors.surfaceCard,
         foregroundColor: AppColors.textPrimary,
       ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _UnitModeSwitch(
-            trackingMode: _trackingMode,
-            onTracking: () => setState(() => _trackingMode = true),
-            onDivision: _showDivisionMode,
-          ),
-          Expanded(
-            child: _trackingMode
-                ? MasterPanelTrackingView(
-                    unit: widget.unit,
-                    repository: widget.repository,
-                  )
-                : _buildDivisionMode(),
-          ),
-        ],
-      ),
+      body: _buildDivisionMode(),
     );
   }
 
@@ -240,83 +213,6 @@ class _GroupedUnitMonitoringPageState extends State<GroupedUnitMonitoringPage> {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _UnitModeSwitch extends StatelessWidget {
-  const _UnitModeSwitch({
-    required this.trackingMode,
-    required this.onTracking,
-    required this.onDivision,
-  });
-
-  final bool trackingMode;
-  final VoidCallback onTracking;
-  final VoidCallback onDivision;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: EdgeInsets.fromLTRB(16, 12, 16, 4),
-      padding: EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceInput,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Row(
-        children: [
-          _ModeButton(
-            label: countdownPanelModeLabel,
-            selected: trackingMode,
-            onTap: onTracking,
-          ),
-          _ModeButton(
-            label: countdownOperationalModeLabel,
-            selected: !trackingMode,
-            onTap: onDivision,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ModeButton extends StatelessWidget {
-  const _ModeButton({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(9),
-        child: Container(
-          height: 42,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: selected ? AppColors.gold.withValues(alpha: 0.18) : null,
-            borderRadius: BorderRadius.circular(9),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: selected ? AppColors.gold : AppColors.textMuted,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -784,7 +680,7 @@ class _GroupedSectionPageState extends State<GroupedSectionPage> {
                   statusStr: status,
                   onTap: () {
                     final session = sl<SessionManager>();
-                    if (session.isGlobalAccess) {
+                    if (!session.hasAnyPerm([Perms.jobPlanCreate, Perms.countdownMarkQcReady, Perms.countdownRequestRevision])) {
                       Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => PmJobdescActualPage(

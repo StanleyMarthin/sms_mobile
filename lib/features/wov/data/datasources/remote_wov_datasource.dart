@@ -41,6 +41,7 @@ class RemoteWovDataSource {
     final response = await apiClient.get(
       ApiEndpoints.wov,
       queryParameters: {
+        'userId': _userId,
         'accTracking': accTracking,
         'status': status,
         'page': page,
@@ -69,7 +70,10 @@ class RemoteWovDataSource {
 
   /// Fetches WOV detail by ID.
   Future<WOVOrder> getWovDetail(String reqId) async {
-    final response = await apiClient.get(ApiEndpoints.wovDetail(reqId));
+    final response = await apiClient.get(
+      ApiEndpoints.wovDetail(reqId),
+      queryParameters: {'userId': _userId},
+    );
     final rawData = response.data;
     if (rawData is Map<String, dynamic>) {
       return WOVOrder.fromJson(rawData);

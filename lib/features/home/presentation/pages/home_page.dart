@@ -605,6 +605,17 @@ List<_MenuItem> _buildMenusForSession(SessionManager session) {
         color: alt(),
       ),
     );
+    if (perms.contains(Permission.unitCatalogView) ||
+        perms.contains(Permission.unitCatalogSurvey)) {
+      menus.add(
+        _MenuItem(
+          icon: Icons.fact_check_outlined,
+          label: 'Pendataan\nUnit',
+          route: '/unit-preparation',
+          color: alt(),
+        ),
+      );
+    }
     menus.add(
       _MenuItem(
         icon: Icons.person_outline_rounded,

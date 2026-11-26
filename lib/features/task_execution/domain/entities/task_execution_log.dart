@@ -46,6 +46,7 @@ class TaskExecutionLog extends Equatable {
   final bool isV2;
   final String? commandId;
   final int? expectedVersion;
+  final String? v2Action;
 
   const TaskExecutionLog({
     required this.plandailyId,
@@ -61,9 +62,10 @@ class TaskExecutionLog extends Equatable {
     this.isV2 = false,
     this.commandId,
     this.expectedVersion,
+    this.v2Action,
   });
 
-  /// Whether this submission marks the job as done.
+  /// V2 session actions are separate from the submitted job status.
   bool get isDone => status == 'done';
 
   TaskExecutionLog copyWith({
@@ -80,6 +82,7 @@ class TaskExecutionLog extends Equatable {
     bool? isV2,
     String? commandId,
     int? expectedVersion,
+    String? v2Action,
   }) {
     return TaskExecutionLog(
       plandailyId: plandailyId ?? this.plandailyId,
@@ -95,6 +98,7 @@ class TaskExecutionLog extends Equatable {
       isV2: isV2 ?? this.isV2,
       commandId: commandId ?? this.commandId,
       expectedVersion: expectedVersion ?? this.expectedVersion,
+      v2Action: v2Action ?? this.v2Action,
     );
   }
 
@@ -113,5 +117,6 @@ class TaskExecutionLog extends Equatable {
     isV2,
     commandId,
     expectedVersion,
+    v2Action,
   ];
 }

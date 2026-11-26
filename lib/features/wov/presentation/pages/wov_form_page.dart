@@ -1,5 +1,8 @@
-// Form create Work Order Vendor — mengikuti pola visual form lama,
-// tetapi mendukung multi item seperti PR.
+// Tujuan: Form WOV dengan referensi unit dan status pemuatan yang jelas.
+// Caller: WovPage dan route tambah WOV.
+// Dependensi: ApiClient, SessionManager, RemoteWovDataSource.
+// Main Functions: WovFormPage, _loadCars, _submit.
+// Side Effects: HTTP referensi unit/vendor dan simpan WOV saat diajukan.
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -50,6 +53,8 @@ class _WovFormPageState extends State<WovFormPage> {
   String? _carId, _carName;
   String? _divisionId, _divisionName;
   List<Map<String, dynamic>> _cars = [];
+  bool _loadingCars = true;
+  String? _carsError;
   List<Map<String, dynamic>> _divisions = [];
   bool _lockDivisionToOwn = false;
 
@@ -80,13 +85,22 @@ class _WovFormPageState extends State<WovFormPage> {
   }
 
   bool _shouldLockDivision(SessionManager session) {
-    return session.isKdAccess || session.isKpAccess;
+    return session.scopeBasis == 'SELF_ONLY' ||
+        (session.scopeBasis == 'OWN_DIVISION' &&
+            session.managedDivisionIds.length <= 1);
   }
 
   List<Map<String, dynamic>> _resolveDivisionOptions(
     List<Map<String, dynamic>> source,
   ) {
-    if (!_lockDivisionToOwn) return source;
+    final session = sl<SessionManager>();
+    if (!_lockDivisionToOwn) {
+      return session.scopeBasis == 'OWN_DIVISION'
+          ? source
+                .where((row) => session.canAccessDivision('${row['id']}'))
+                .toList()
+          : source;
+    }
     final ownId = _divisionId;
     final ownName = _divisionName?.trim();
     final filtered = source.where((division) {
@@ -106,6 +120,10 @@ class _WovFormPageState extends State<WovFormPage> {
   }
 
   Future<void> _loadCars() async {
+    setState(() {
+      _loadingCars = true;
+      _carsError = null;
+    });
     try {
       final res = await sl<ApiClient>().get(ApiEndpoints.jobPlanDropdowns);
       final data = res.data['data'] ?? res.data;
@@ -129,7 +147,18 @@ class _WovFormPageState extends State<WovFormPage> {
           }
         });
       }
-    } catch (_) {}
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _carsError = friendlyMessage(
+            error,
+            fallback: 'Unit belum bisa dimuat.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingCars = false);
+    }
   }
 
   Future<void> _loadVendors() async {
@@ -137,10 +166,7 @@ class _WovFormPageState extends State<WovFormPage> {
       final res = await sl<ApiClient>().get(
         '/sm/vendors',
         options: Options(
-          extra: {
-            'useCache': true,
-            'cacheDuration': Duration(minutes: 15),
-          },
+          extra: {'useCache': true, 'cacheDuration': Duration(minutes: 15)},
         ),
       );
       final data = res.data['data'] ?? res.data;
@@ -242,9 +268,7 @@ class _WovFormPageState extends State<WovFormPage> {
         ),
       ),
       body: _isSubmitting
-          ? Center(
-              child: CircularProgressIndicator(color: AppColors.gold),
-            )
+          ? Center(child: CircularProgressIndicator(color: AppColors.gold))
           : Column(
               children: [
                 Expanded(
@@ -382,10 +406,7 @@ class _WovFormPageState extends State<WovFormPage> {
             child: Row(
               children: [
                 Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: AppColors.gold.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(999),
@@ -537,11 +558,7 @@ class _WovFormPageState extends State<WovFormPage> {
         padding: EdgeInsets.fromLTRB(12, 14, 14, 14),
         child: Row(
           children: [
-            Icon(
-              Icons.event_rounded,
-              size: 16,
-              color: AppColors.textMuted,
-            ),
+            Icon(Icons.event_rounded, size: 16, color: AppColors.textMuted),
             SizedBox(width: 12),
             Expanded(
               child: Text(
@@ -566,21 +583,35 @@ class _WovFormPageState extends State<WovFormPage> {
   );
 
   Widget _carPicker() {
+    if (_carsError != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_carsError!, style: TextStyle(color: AppColors.textMuted)),
+          TextButton.icon(
+            onPressed: _loadCars,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Coba lagi'),
+          ),
+        ],
+      );
+    }
     return _inputDecor(
       DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: _carId,
           hint: Text(
-            _cars.isEmpty ? 'Memuat unit...' : 'Pilih Unit Kendaraan',
+            _loadingCars
+                ? 'Memuat unit...'
+                : _cars.isEmpty
+                ? 'Tidak ada unit yang dapat dipilih'
+                : 'Pilih Unit Kendaraan',
             style: TextStyle(color: AppColors.textDisabled, fontSize: 13),
           ),
           isExpanded: true,
           dropdownColor: AppColors.surfaceCard,
           style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
-          icon: Icon(
-            Icons.arrow_drop_down_rounded,
-            color: AppColors.textMuted,
-          ),
+          icon: Icon(Icons.arrow_drop_down_rounded, color: AppColors.textMuted),
           padding: EdgeInsets.symmetric(horizontal: 14, vertical: 2),
           items: _cars
               .map(
@@ -619,10 +650,7 @@ class _WovFormPageState extends State<WovFormPage> {
           style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
           icon: _lockDivisionToOwn
               ? SizedBox.shrink()
-              : Icon(
-                  Icons.arrow_drop_down_rounded,
-                  color: AppColors.textMuted,
-                ),
+              : Icon(Icons.arrow_drop_down_rounded, color: AppColors.textMuted),
           padding: EdgeInsets.symmetric(horizontal: 14, vertical: 2),
           items: _divisions
               .map(
@@ -661,10 +689,7 @@ class _WovFormPageState extends State<WovFormPage> {
           isExpanded: true,
           dropdownColor: AppColors.surfaceCard,
           style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
-          icon: Icon(
-            Icons.arrow_drop_down_rounded,
-            color: AppColors.textMuted,
-          ),
+          icon: Icon(Icons.arrow_drop_down_rounded, color: AppColors.textMuted),
           padding: EdgeInsets.symmetric(horizontal: 14, vertical: 2),
           items: _vendors
               .map(

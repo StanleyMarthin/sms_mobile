@@ -40,19 +40,17 @@ String? _formatWoDateTime(String? raw) {
   return raw;
 }
 
-bool _canActOnWoStage(SessionManager session, String stage) {
+bool canActOnWorkOrderStage(SessionManager session, String stage) {
+  if (!session.mobileEnabled) return false;
   switch (stage) {
     case 'PENDING_KD_TARGET':
-      return session.isKdAccess && session.hasPerm(Perms.woCreate);
+      return session.hasPerm(Perms.woCreate);
     case 'PENDING_ADVISOR':
-      return session.isAdvisorAccess &&
-          session.hasAnyPerm([Perms.woApproveAdvisor, Perms.woApprove]);
+      return session.hasAnyPerm([Perms.woApproveAdvisor, Perms.woApprove]);
     case 'PENDING_KP':
-      return session.isKpAccess &&
-          session.hasAnyPerm([Perms.woApprovePm, Perms.woApprove]);
+      return session.hasAnyPerm([Perms.woApprovePm, Perms.woApprove]);
     case 'PENDING_MP':
-      return session.isGlobalAccess &&
-          session.hasAnyPerm([Perms.woApprovePm, Perms.woApprove]);
+      return session.hasAnyPerm([Perms.woApprovePm, Perms.woApprove]);
     default:
       return false;
   }
@@ -159,7 +157,7 @@ class _WoDetailContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final session = sl<SessionManager>();
     final currentStage = wo.currentStage ?? '';
-    final canAct = wo.isActive && _canActOnWoStage(session, currentStage);
+    final canAct = wo.isActive && canActOnWorkOrderStage(session, currentStage);
     final needsEstimate = currentStage == 'PENDING_KD_TARGET';
 
     return Scaffold(

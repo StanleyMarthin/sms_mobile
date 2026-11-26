@@ -1,3 +1,10 @@
+/*
+Tujuan: Pengajuan barang gudang dengan jobdesc atau unit dan alasan wajib.
+Caller: WarehouseRequestPage dan tugas aktif.
+Dependensi: WarehouseRepository, ApiClient, SessionManager dan ActiveJobPicker.
+Main Functions: WarehouseRequestSheet.show, WarehouseStorageSheet.show.
+Side Effects: HTTP referensi dan simpan transaksi melalui repository.
+*/
 import 'dart:async';
 import 'dart:io';
 
@@ -6,6 +13,8 @@ import 'package:flutter/material.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/di/injection.dart';
 import '../../../../core/errors/error_message.dart';
+import '../../../../core/network/api_client.dart';
+import '../../../../core/network/api_endpoints.dart';
 import '../../../../core/session/session_manager.dart';
 import '../../../../core/utils/snackbar_helper.dart';
 import '../../../../core/widgets/in_app_camera_page.dart';
@@ -50,10 +59,7 @@ class _WarehouseDraftItem {
 }
 
 class _PendingWarehouseSubmitItem {
-  _PendingWarehouseSubmitItem({
-    required this.item,
-    this.fromForm = false,
-  });
+  _PendingWarehouseSubmitItem({required this.item, this.fromForm = false});
 
   final _WarehouseDraftItem item;
   final bool fromForm;
@@ -65,14 +71,17 @@ class WarehouseRequestSheet extends StatefulWidget {
   const WarehouseRequestSheet._({
     this.jobContext,
     this.transactionType = 'PEMINJAMAN',
+    this.itemCategory = 'SPARE_PART',
   });
   final WarehouseJobContext? jobContext;
   final String transactionType;
+  final String itemCategory;
 
   static Future<bool> show({
     required BuildContext context,
     WarehouseJobContext? jobContext,
     String transactionType = 'PEMINJAMAN',
+    String itemCategory = 'SPARE_PART',
   }) async {
     final result = await showModalBottomSheet<bool>(
       context: context,
@@ -81,6 +90,7 @@ class WarehouseRequestSheet extends StatefulWidget {
       builder: (_) => WarehouseRequestSheet._(
         jobContext: jobContext,
         transactionType: transactionType,
+        itemCategory: itemCategory,
       ),
     );
     return result == true;
@@ -110,11 +120,14 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
   String? _selectedCarId;
   String? _selectedUnitName;
   WarehouseJobContext? _selectedJobContext;
-  bool _bahanForJobdesc = true;
+  List<Map<String, dynamic>> _units = [];
+  bool _loadingUnits = false;
+  String? _unitsError;
   List<WarehouseItemSuggestion> _unitSpareparts = [];
   bool _isLoadingUnitItems = false;
 
-  bool get _isLinked => widget.jobContext != null || _selectedJobContext != null;
+  bool get _isLinked =>
+      widget.jobContext != null || _selectedJobContext != null;
 
   WarehouseJobContext? get _jobContext =>
       widget.jobContext ?? _selectedJobContext;
@@ -123,9 +136,10 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
   void initState() {
     super.initState();
     _transactionType = widget.transactionType;
+    _itemCategory = widget.itemCategory;
     _syncTrxType();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _itemCategory == 'SPARE_PART' && !_isLinked) {
+      if (mounted && !_isLinked) {
         _pickJob();
       }
     });
@@ -143,23 +157,116 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
   void _syncTrxType() {
     if (_itemCategory == 'TOOLS') {
       _installToUnit = false;
-      _selectedCarId = null;
-      _selectedUnitName = null;
     }
   }
 
   Future<void> _pickJob() async {
+    if (_draftItems.isNotEmpty) {
+      AppNotification.showWarning(
+        context,
+        'Kosongkan daftar barang sebelum mengganti pekerjaan atau unit.',
+      );
+      return;
+    }
     final ctx = await ActiveJobPicker.show(context);
-    if (!mounted || ctx == null) return;
+    if (!mounted) return;
     setState(() {
       _selectedJobContext = ctx;
       _selectedCarId = null;
       _selectedUnitName = null;
+      _selectedItem = null;
+      _nameCtrl.clear();
+      _unitSpareparts = [];
     });
-    if (_itemCategory == 'SPARE_PART') {
+    if (ctx == null) {
+      await _loadUnits();
+    } else if (_itemCategory == 'SPARE_PART') {
       await _loadUnitSpareparts(ctx.carId);
     }
   }
+
+  Future<void> _loadUnits() async {
+    setState(() {
+      _loadingUnits = true;
+      _unitsError = null;
+    });
+    try {
+      final response = await sl<ApiClient>().get(ApiEndpoints.jobPlanDropdowns);
+      final raw = response.data;
+      final data = raw is Map && raw['data'] is Map ? raw['data'] : raw;
+      final units = List<Map<String, dynamic>>.from(
+        data['cars'] as List? ?? [],
+      );
+      if (mounted) setState(() => _units = units);
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _unitsError = friendlyMessage(
+            error,
+            fallback: 'Unit belum bisa dimuat.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingUnits = false);
+    }
+  }
+
+  Widget _unitPicker() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (_loadingUnits) const LinearProgressIndicator(),
+      if (_unitsError != null) ...[
+        Text(_unitsError!, style: TextStyle(color: AppColors.statusLocked)),
+        TextButton.icon(
+          onPressed: _loadUnits,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Coba lagi'),
+        ),
+      ],
+      DropdownButtonFormField<String>(
+        key: const Key('warehouse-unit'),
+        initialValue: _selectedCarId,
+        isExpanded: true,
+        decoration: const InputDecoration(labelText: 'Unit (wajib)'),
+        hint: Text(
+          _loadingUnits
+              ? 'Memuat unit...'
+              : _units.isEmpty
+              ? 'Tidak ada unit yang dapat dipilih'
+              : 'Pilih unit',
+        ),
+        items: _units
+            .map(
+              (unit) => DropdownMenuItem(
+                value: '${unit['id']}',
+                child: Text(
+                  '${unit['unit_name']}',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            )
+            .toList(),
+        onChanged:
+            _loadingUnits || _unitsError != null || _draftItems.isNotEmpty
+            ? null
+            : (id) async {
+                final unit = _units
+                    .where((row) => '${row['id']}' == id)
+                    .firstOrNull;
+                setState(() {
+                  _selectedCarId = id;
+                  _selectedUnitName = unit?['unit_name']?.toString();
+                  _selectedItem = null;
+                  _nameCtrl.clear();
+                });
+                if (id != null && _itemCategory == 'SPARE_PART') {
+                  await _loadUnitSpareparts(id);
+                }
+              },
+      ),
+    ],
+  );
 
   Future<void> _loadUnitSpareparts(String carId) async {
     setState(() => _isLoadingUnitItems = true);
@@ -169,7 +276,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
         category: 'SPARE_PART',
         carId: carId,
       );
-      if (!mounted) return;
+      if (!mounted || (_jobContext?.carId ?? _selectedCarId) != carId) return;
       setState(() => _unitSpareparts = items);
     } catch (_) {
       if (mounted) setState(() => _unitSpareparts = []);
@@ -204,7 +311,6 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
       _itemCategory = value;
       _selectedItem = null;
       _unitSpareparts = [];
-      if (value == 'TOOLS') _selectedJobContext = null;
       _syncTrxType();
     });
   }
@@ -234,41 +340,10 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
                 if (_isLinked) ...[
                   _jobBanner(),
                   SizedBox(height: 16),
-                ] else if (_itemCategory == 'SPARE_PART') ...[
-                  _jobPickerTile(required: true),
-                  SizedBox(height: 16),
-                ] else if (_itemCategory == 'BAHAN') ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _bahanModeButton(
-                          active: _bahanForJobdesc,
-                          label: 'Untuk Jobdesc',
-                          icon: Icons.link_rounded,
-                          onTap: () => setState(() => _bahanForJobdesc = true),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _bahanModeButton(
-                          active: !_bahanForJobdesc,
-                          label: 'Workshop',
-                          icon: Icons.factory_outlined,
-                          onTap: () => setState(() {
-                            _bahanForJobdesc = false;
-                            _selectedJobContext = null;
-                          }),
-                        ),
-                      ),
-                    ],
-                  ),
+                ] else ...[
+                  _jobPickerTile(required: false),
                   const SizedBox(height: 10),
-                  if (_bahanForJobdesc)
-                    _jobPickerTile(required: true)
-                  else
-                    _infoBox(
-                      'Bahan default untuk workshop (bukan unit/jobdesc).',
-                    ),
+                  _unitPicker(),
                   SizedBox(height: 16),
                 ],
                 _label('Kategori Barang'),
@@ -317,7 +392,8 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
                 ],
                 _label('Nama Barang'),
                 SizedBox(height: 8),
-                if (_itemCategory == 'SPARE_PART' && _jobContext != null)
+                if (_itemCategory == 'SPARE_PART' &&
+                    (_jobContext?.carId ?? _selectedCarId) != null)
                   _unitSparepartPicker()
                 else
                   WarehouseItemSearchField(
@@ -326,7 +402,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
                     hintText: _hintName,
                     onSelected: _onItemSelected,
                     carId: _itemCategory == 'SPARE_PART'
-                        ? _jobContext?.carId
+                        ? (_jobContext?.carId ?? _selectedCarId)
                         : null,
                   ),
                 SizedBox(height: 8),
@@ -350,9 +426,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
                             keyboardType: TextInputType.numberWithOptions(
                               decimal: true,
                             ),
-                            style: TextStyle(
-                              color: AppColors.textPrimary,
-                            ),
+                            style: TextStyle(color: AppColors.textPrimary),
                             decoration: InputDecoration(
                               prefixIcon: Icon(
                                 Icons.numbers_outlined,
@@ -375,9 +449,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
                           SizedBox(height: 8),
                           TextField(
                             controller: _uomCtrl,
-                            style: TextStyle(
-                              color: AppColors.textPrimary,
-                            ),
+                            style: TextStyle(color: AppColors.textPrimary),
                             decoration: InputDecoration(hintText: 'PCS'),
                           ),
                         ],
@@ -393,23 +465,23 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
                 ],
                 SizedBox(height: 14),
                 _label(
-                  _itemCategory == 'BAHAN' && !_bahanForJobdesc
-                      ? 'Catatan (wajib)'
+                  !_isLinked
+                      ? 'Alasan (wajib)'
                       : _draftItems.length > 1
                       ? 'Catatan (semua item)'
                       : 'Catatan (opsional)',
                 ),
                 SizedBox(height: 8),
                 TextField(
+                  key: const Key('warehouse-request-reason'),
                   controller: _notesCtrl,
                   minLines: 2,
                   maxLines: 3,
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 13,
-                  ),
+                  style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
                   decoration: InputDecoration(
-                    hintText: 'Catatan tambahan bila diperlukan',
+                    hintText: !_isLinked
+                        ? 'Alasan permintaan tanpa pekerjaan'
+                        : 'Catatan tambahan bila diperlukan',
                     prefixIcon: Icon(
                       Icons.notes_outlined,
                       color: AppColors.textMuted,
@@ -546,10 +618,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
               if (dateLabel != null && !isOvertime) ...[
                 Spacer(),
                 Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
                     color: accentColor.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(4),
@@ -577,10 +646,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
           ),
           Text(
             '${ctx.panelName}  ·  ${ctx.jobName}',
-            style: TextStyle(
-              fontSize: 12,
-              color: AppColors.textSecondary,
-            ),
+            style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
           ),
         ],
       ),
@@ -600,11 +666,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
         ),
         child: Row(
           children: [
-            Icon(
-              Icons.link_rounded,
-              size: 16,
-              color: AppColors.gold,
-            ),
+            Icon(Icons.link_rounded, size: 16, color: AppColors.gold),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
@@ -623,7 +685,9 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
                   const SizedBox(height: 3),
                   Text(
                     ctx == null
-                        ? (required ? 'Wajib pilih jobdesc' : 'Opsional pilih jobdesc')
+                        ? (required
+                              ? 'Wajib pilih jobdesc'
+                              : 'Opsional pilih jobdesc')
                         : '${ctx.unitName} · ${ctx.panelName} · ${ctx.jobName}',
                     style: TextStyle(
                       fontSize: 13,
@@ -643,42 +707,6 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
       ),
     );
   }
-
-  Widget _bahanModeButton({
-    required bool active,
-    required String label,
-    required IconData icon,
-    required VoidCallback onTap,
-  }) => GestureDetector(
-    onTap: onTap,
-    child: AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      decoration: BoxDecoration(
-        color: active
-            ? AppColors.gold.withValues(alpha: 0.15)
-            : AppColors.background,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: active ? AppColors.gold : AppColors.border,
-        ),
-      ),
-      child: Column(
-        children: [
-          Icon(icon, size: 18, color: active ? AppColors.gold : AppColors.textMuted),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: active ? AppColors.gold : AppColors.textMuted,
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
 
   Widget _unitSparepartPicker() {
     if (_isLoadingUnitItems) {
@@ -701,20 +729,13 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
                 ? _selectedItem
                 : null,
             dropdownColor: AppColors.surfaceCard,
-            style: TextStyle(
-              color: AppColors.textPrimary,
-              fontSize: 13,
-            ),
+            style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
             isExpanded: true,
-            decoration: const InputDecoration(
-              hintText: 'Pilih sparepart unit',
-            ),
+            decoration: const InputDecoration(hintText: 'Pilih sparepart unit'),
             items: _unitSpareparts
                 .map(
-                  (item) => DropdownMenuItem(
-                    value: item,
-                    child: Text(item.itemName),
-                  ),
+                  (item) =>
+                      DropdownMenuItem(value: item, child: Text(item.itemName)),
                 )
                 .toList(),
             onChanged: (item) {
@@ -733,7 +754,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
       category: 'SPARE_PART',
       hintText: _hintName,
       onSelected: _onItemSelected,
-      carId: _jobContext?.carId,
+      carId: _jobContext?.carId ?? _selectedCarId,
     );
   }
 
@@ -892,10 +913,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
               SizedBox(height: 2),
               Text(
                 '${_formatQty(item.qty)} ${item.uom}',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: AppColors.textMuted,
-                ),
+                style: TextStyle(fontSize: 11, color: AppColors.textMuted),
               ),
               if (item.itemMasterId != null) ...[
                 SizedBox(height: 3),
@@ -916,18 +934,18 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
               ? null
               : () => setState(() => _draftItems.remove(item)),
           visualDensity: VisualDensity.compact,
-          icon: Icon(
-            Icons.close_rounded,
-            color: AppColors.textMuted,
-            size: 18,
-          ),
+          icon: Icon(Icons.close_rounded, color: AppColors.textMuted, size: 18),
         ),
       ],
     ),
   );
 
   Widget _submitButton() => FilledButton.icon(
-    onPressed: _isSaving ? null : _submit,
+    key: const Key('warehouse-submit'),
+    onPressed:
+        _isSaving || !sl<SessionManager>().hasPerm(Perms.warehouseRequest)
+        ? null
+        : _submit,
     icon: _isSaving
         ? SizedBox(
             width: 16,
@@ -1036,18 +1054,14 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
 
   Future<void> _submit() async {
     final effectiveJob = _jobContext;
-    final bahanWorkshop = _itemCategory == 'BAHAN' && !_bahanForJobdesc;
-    if (_itemCategory != 'TOOLS' && !bahanWorkshop && effectiveJob == null) {
-      AppNotification.showError(
-        context,
-        'Pilih pekerjaan/jobdesc terlebih dahulu.',
-      );
+    if (effectiveJob == null && _selectedCarId == null) {
+      AppNotification.showError(context, 'Pilih unit terlebih dahulu.');
       return;
     }
-    if (bahanWorkshop && _notesCtrl.text.trim().isEmpty) {
+    if (effectiveJob == null && _notesCtrl.text.trim().isEmpty) {
       AppNotification.showError(
         context,
-        'Catatan wajib diisi untuk bahan workshop.',
+        'Isi alasan permintaan tanpa pekerjaan.',
       );
       return;
     }
@@ -1080,8 +1094,7 @@ class _WarehouseRequestSheetState extends State<WarehouseRequestSheet> {
             employeeId: session.userId ?? '-',
             carId: ctx?.carId ?? _selectedCarId,
             coreId: ctx?.coreId,
-            unitName: ctx?.unitName ??
-                (bahanWorkshop ? 'WORKSHOP' : _selectedUnitName),
+            unitName: ctx?.unitName ?? _selectedUnitName,
             panelName: ctx?.panelName,
             jobdesc: ctx?.jobName,
             itemMasterId: entry.item.itemMasterId,
@@ -1295,10 +1308,7 @@ class _WarehouseStorageSheetState extends State<WarehouseStorageSheet> {
                   controller: _notesCtrl,
                   minLines: 2,
                   maxLines: 3,
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 13,
-                  ),
+                  style: TextStyle(color: AppColors.textPrimary, fontSize: 13),
                   decoration: InputDecoration(
                     hintText: 'Catatan tambahan bila diperlukan',
                     prefixIcon: Icon(
@@ -1366,11 +1376,7 @@ class _WarehouseStorageSheetState extends State<WarehouseStorageSheet> {
         ),
         child: Row(
           children: [
-            const Icon(
-              Icons.link_rounded,
-              size: 16,
-              color: Color(0xFF5B8EFF),
-            ),
+            const Icon(Icons.link_rounded, size: 16, color: Color(0xFF5B8EFF)),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
@@ -1739,6 +1745,7 @@ class _WarehouseItemSearchFieldState extends State<WarehouseItemSearchField> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TextField(
+          key: const Key('warehouse-item-name'),
           controller: widget.controller,
           style: TextStyle(color: AppColors.textPrimary),
           textCapitalization: TextCapitalization.words,
@@ -1892,20 +1899,14 @@ class _SelectedItemPreview extends StatelessWidget {
                 SizedBox(height: 2),
                 Text(
                   '${item.itemCode} · ${item.uom}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AppColors.textMuted,
-                  ),
+                  style: TextStyle(fontSize: 11, color: AppColors.textMuted),
                 ),
                 if (item.lastLocation?.isNotEmpty ?? false)
                   Padding(
                     padding: EdgeInsets.only(top: 4),
                     child: Text(
                       item.lastLocation!,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFF5B8EFF),
-                      ),
+                      style: TextStyle(fontSize: 11, color: Color(0xFF5B8EFF)),
                     ),
                   ),
               ],

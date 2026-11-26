@@ -1,8 +1,8 @@
 /*
 Tujuan: Datasource API mobile untuk Unit Preparation catalog dan pendataan.
-Caller: UnitPreparationPage dan flow mobile catalog survey.
+Caller: UnitPreparationPage, PrMasterPartPicker dan flow mobile catalog survey.
 Dependensi: ApiClient, ApiEndpoints, SessionManager, UnitPreparation models.
-Main Functions: load units/components/catalog, save batch item, confirm survey, add media.
+Main Functions: load units/components/catalog, createMasterPanel mengembalikan ID tersimpan, save batch item, confirm survey, add media.
 Side Effects: HTTP request ke be_sms sm_countdown.
 */
 
@@ -34,6 +34,20 @@ class RemoteUnitPreparationDatasource {
         .map(UnitPreparationUnit.fromJson)
         .where((unit) => unit.carId.isNotEmpty)
         .toList();
+  }
+
+  Future<Map<String, dynamic>> createMasterPanel(
+    String unitId,
+    Map<String, dynamic> input,
+  ) async {
+    final response = await apiClient.post(
+      ApiEndpoints.masterPanels(unitId),
+      data: {...input, 'userId': _userId},
+    );
+    final raw = response.data;
+    return Map<String, dynamic>.from(
+      raw is Map && raw['data'] is Map ? raw['data'] as Map : raw as Map,
+    );
   }
 
   Future<List<CatalogComponent>> getComponents() async {
